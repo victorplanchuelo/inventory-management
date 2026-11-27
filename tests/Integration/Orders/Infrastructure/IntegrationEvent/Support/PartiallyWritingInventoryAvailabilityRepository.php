@@ -6,6 +6,7 @@ namespace Tests\Integration\Orders\Infrastructure\IntegrationEvent\Support;
 
 use Manager\Orders\Domain\InventoryAvailability\InventoryAvailability;
 use Manager\Orders\Domain\InventoryAvailability\InventoryAvailabilityRepository;
+use Manager\Orders\Domain\InventoryAvailability\ProjectionApplyOutcome;
 use RuntimeException;
 
 final readonly class PartiallyWritingInventoryAvailabilityRepository implements InventoryAvailabilityRepository
@@ -17,7 +18,7 @@ final readonly class PartiallyWritingInventoryAvailabilityRepository implements 
 		return $this->decorated->findByProductId($productId);
 	}
 
-	public function apply(InventoryAvailability $availability): void
+	public function apply(InventoryAvailability $availability): ProjectionApplyOutcome
 	{
 		$this->decorated->apply($availability);
 

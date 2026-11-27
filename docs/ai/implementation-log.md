@@ -50,6 +50,55 @@ Use one entry per task. Keep the log brief and factual.
 
 ## Log
 
+### 2026-11-25 — Task 005 Phase 2: Strict Ordering and Failure Hardening
+
+**Objective**
+
+- Replace the Phase 1 last-arrival upsert with the strict no-version `sourceOccurredAt` ordering policy.
+- Harden the consumer against malformed payloads, unsupported contracts and projection write failures, and prove first-insert and concurrent-update behavior on real MySQL.
+
+**Research**
+
+- Files inspected: `InboxProcessor`, `NoOrderingAggregateVersionPolicy`, `MySqlInboxStore`, `RabbitMqIntegrationEventConsumer`, the Orders subscriber and repository, the Phase 1 Orders tests, `StockReservationConcurrencyTest`, `InboxProcessorDuplicateRaceTest`, the MySQL 8.0.32 connection settings and the approved Task005 plan.
+- Existing behavior: Phase 1 applied events with a last-arrival `upsert`, so an older event could overwrite a newer projection. The subscriber had no stale-outcome logging and the repository returned no outcome.
+- Reused contracts: the shared Inbox transaction, permanent-failure hierarchy, `NoOrderingAggregateVersionPolicy`, `performance_schema.data_lock_waits` lock-wait observation and the existing `pcntl_fork` socket-barrier test pattern.
+- Verified facts: the installed MySQL is 8.0.32 and supports the `INSERT ... VALUES (...) AS alias ON DUPLICATE KEY UPDATE` row alias; no connection option enables `PDO::MYSQL_ATTR_FOUND_ROWS`; projection timestamps use second-precision `DATETIME`; the equal-timestamp repository test returns `STALE`, which confirms the affected-row count remains `0` for an unchanged duplicate.
+- Hypotheses/risks: assigning `source_occurred_at` last preserves the old watermark for every conditional assignment; concurrent first inserts serialize on the primary key and the loser must resolve through the duplicate-key path rather than fail.
+
+**Approved Plan**
+
+- Files created/modified: `ProjectionApplyOutcome`, the repository contract, `UpdateInventoryAvailability`, `MySqlInventoryAvailabilityRepository`, `InventoryStockProjectionSubscriber`, the repository and subscriber unit tests, the Orders consumer tests, the new ordering, concurrency and failure integration tests, the API regression, the projection architecture document, OD-002, Task005, the task index and this log.
+- Design: one atomic MySQL statement compares `incoming.source_occurred_at` with the stored watermark, updates every row column conditionally, assigns `source_occurred_at` last and maps affected rows `1/2` to `APPLIED` and `0` to `STALE`. Stale projection outcomes log and still commit the Inbox record as `processed`.
+- Planned tests: first insert, newer, older and equal timestamps; stale logging; repository outcomes; deterministic first-insert and update lock waits; no deadlock; rollback on write failure; malformed payload and unsupported version classification; Inbox claim failure; API behavior after a stale event.
+- Acceptance criteria: `docs/tasks/005-orders-inventory-availability-projection.md`, Phase 2.
+
+**Implementation**
+
+- Changes made: added `ProjectionApplyOutcome` and changed the repository and update-use-case signatures; replaced the Laravel `upsert` with the conditional row-alias statement; kept the active-transaction guard; logged `orders.inventory_availability.projection.stale` with `event_id`, `product_id` and `source_occurred_at`; added ordering, concurrency and failure suites; renamed `it_should_not_acknowledge_before_the_transaction_commits` to `it_should_not_mark_the_inbox_record_processed_before_the_projection_write_finishes`; updated the projection document, OD-002, the task index and Task005.
+- Decisions taken: older and equal timestamps are `STALE`; the subscriber does not change the Inbox result for a stale projection; malformed payloads remain permanent failures; unsupported names and versions remain Task04 permanent failures; the import/export snapshot work stays in Phase 3.
+- Lock-wait testing: `awaitProjectionLockWait()` joins `performance_schema.data_lock_waits`, `performance_schema.threads` and `performance_schema.data_locks`, filters by the worker’s `CONNECTION_ID()` as `PROCESSLIST_ID`, and requires a waiting `RECORD` lock on `orders_inventory_availability`. This proves that the worker’s concrete connection is blocked and avoids global counters or unrelated connections. The Docker testing user receives the required `SELECT` grants in `create-testing-database.sh`.
+- Discarded changes and reasons: no aggregate version, Event Sourcing, cross-context transaction, generic projection framework, Redis dependency or production snapshot tooling in this phase.
+
+**Verification**
+
+- Command: `docker compose exec -T app php vendor/bin/phpunit tests/Integration/Orders tests/Unit/Orders tests/Api/Orders`
+- Result: 81 tests, 381 assertions, OK. The six concurrency tests use `pcntl_fork`, fresh child MySQL connections and `performance_schema.data_lock_waits` filtered by the worker’s `PROCESSLIST_ID` to wait for a real InnoDB row-lock wait on the projection table before releasing the parent transaction; they completed without deadlock, duplicate rows or lost newer state.
+- Command: `docker compose exec -T app php vendor/bin/phpunit`
+- Result: 754 tests, 2.838 assertions, OK.
+- Command: `docker compose exec -T app php vendor/bin/ecs check src/Orders tests/Unit/Orders tests/Integration/Orders tests/Api/Orders`
+- Result: OK. The full-project run still reports the same 46 pre-existing legacy findings in untouched files; none belongs to a changed path.
+- Command: `docker compose exec -T app php vendor/bin/phpstan analyse --no-progress --memory-limit=1G`
+- Result: OK, no errors and `phpstan-baseline.neon` unchanged.
+- Concurrency evidence: the worker’s concrete connection was observed in `performance_schema.data_lock_waits` waiting for an `X,REC_NOT_GAP` record lock on `testing.orders_inventory_availability` while the parent held the row; the parent committed, and the worker resolved through the duplicate-key path with exactly one row. Concurrent updates always kept the state with the greatest `sourceOccurredAt`.
+- Environment: Docker app container with MySQL 8.0.32 and RabbitMQ services.
+- Tests not executed and reasons: none.
+
+**Human Review**
+
+- Can I explain the change without assistance? Pending human review.
+- What would I change if I had more time? Add producer-owned aggregate versions instead of relying on second-precision timestamps, which is tracked as OD-002.
+- What technical debt remains? Equal-timestamp events cannot be ordered without a version; snapshot initialization and reconciliation remain pending in Phase 3; the Phase 2 changes are not committed.
+
 ### 2026-11-25 — Task 005 Phase 1: Orders Inventory Availability Projection and Advisory Endpoint
 
 **Objective**

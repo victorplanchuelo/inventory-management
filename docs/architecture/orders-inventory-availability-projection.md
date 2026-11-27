@@ -58,22 +58,32 @@ Operation-specific fields remain part of the published contract but are not requ
 
 Each event is processed inside the shared Inbox transaction. The projection write and the Inbox claim commit or roll back together. The repository requires an active transaction and never starts, commits or rolls back one itself.
 
-## 4. Ordering policy and Phase 1 limitation
+Malformed payloads throw `InvalidInventoryStockEvent`, a permanent failure that rolls back the Inbox claim and is dead-lettered without retries. Unsupported event names and versions are rejected by the shared Task04 envelope validation and follow the same permanent-failure path. A projection write failure rolls back both the projection row and the Inbox claim and remains retryable.
 
-> **Phase 1 is a development happy path only and must not be deployed to production.**
->
-> Phase 1 uses a last-arrival upsert. Out-of-order delivery can regress the projection to an older state. Phase 2 replaces it with a strict `sourceOccurredAt` guard before production deployment.
+## 4. Ordering and concurrency policy
 
 Orders uses `NoOrderingAggregateVersionPolicy` because Inventory publishes no `aggregateVersion`. Duplicate suppression relies on the Inbox unique `(consumer, event_id)` index.
 
-The strict ordering policy planned for Phase 2 is:
+The projection applies a strict `sourceOccurredAt` watermark:
 
-- Apply an event only when its `sourceOccurredAt` is strictly newer than the stored `source_occurred_at`.
-- Treat equal timestamps as stale and leave the row unchanged.
-- Compare UTC values at second precision.
-- Do not claim aggregate-version ordering. OD-002 remains open.
+- An event is applied only when its `sourceOccurredAt` is strictly newer than the stored `source_occurred_at`.
+- Equal timestamps are stale and leave the row unchanged.
+- Values are compared as UTC wall-clock timestamps at second precision.
+- The comparison and the conditional assignments execute atomically in one `INSERT ... ON DUPLICATE KEY UPDATE` statement using a MySQL row alias.
+- `source_occurred_at` is assigned last so every other conditional assignment compares against the previous watermark.
+- The affected-row count decides the outcome: `1` or `2` means `APPLIED`; `0` means `STALE`. This relies on `PDO::MYSQL_ATTR_FOUND_ROWS` staying disabled, which is the connection default and is covered by the repository tests.
 
-The projection never reserves an `aggregate_version` column. If Inventory later publishes an aggregate version, a new migration and an explicit contract change are required.
+Concurrency guarantees:
+
+- A first insert is always `APPLIED`.
+- Two first inserts for the same product serialize on the primary key. The loser resolves through the duplicate-key path, compares the committed watermark and returns `APPLIED` or `STALE` without creating a second row.
+- A concurrent update waits on the InnoDB row lock. After the winner commits, the waiting transaction evaluates the latest committed watermark and either applies or returns `STALE`.
+- A stale outcome still commits the Inbox record as `processed`, because the event itself was handled successfully. The subscriber logs `orders.inventory_availability.projection.stale` with `event_id`, `product_id` and `source_occurred_at`; the event is not retried or dead-lettered.
+- Tests verify that two concurrent first events on the same product do not deadlock and leave exactly one row.
+
+The projection does not claim aggregate-version ordering. If Inventory later publishes an aggregate version, a new migration and an explicit contract change are required. OD-002 remains open.
+
+Limitation: because Inventory timestamps have second precision, two distinct events for the same product with the same `occurredAt` are ordered only by the strict-watermark rule. The first committed state wins and the second is ignored. Resolving that case correctly requires a producer-owned revision or aggregate version.
 
 ## 5. Query API
 
@@ -139,5 +149,7 @@ This procedure is implemented in Phase 3 of the Task005 plan. Historical Outbox 
 
 - Consumer queue and dead-letter routing follow the shared Inbox conventions in [inbox-operations.md](inbox-operations.md).
 - The projection writes share the default application connection with the Inbox.
+- Projection writes hold InnoDB row locks for the duration of the Inbox transaction. Keep the subscriber and its transaction short.
+- A stale projection outcome is expected under out-of-order delivery. It is logged, commits the Inbox record and does not trigger a retry.
 - Snapshot import may hold row locks. Run it during low traffic.
 - A failed projection write rolls back both the projection row and the Inbox claim, allowing a safe retry or dead-letter.

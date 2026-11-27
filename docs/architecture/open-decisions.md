@@ -69,6 +69,8 @@ The event infrastructure must not assume that RabbitMQ delivery ordering alone g
 
 Task006 publishes Inventory integration events without `aggregateVersion`. The absence is intentional and documented in `docs/architecture/inventory-integration-events.md`; this decision remains open for any future version-based ordering or projection correctness.
 
+Task005 Phase 2 orders the Orders availability projection with a strict `sourceOccurredAt` watermark instead of inventing an aggregate version. Equal timestamps are treated as stale, so two distinct events with the same second-precision timestamp cannot be ordered reliably. That limitation keeps OD-002 open.
+
 **Decision required:**
 
 Define:

@@ -10,6 +10,7 @@ use Illuminate\Database\Connection;
 use LogicException;
 use Manager\Orders\Domain\InventoryAvailability\InventoryAvailability;
 use Manager\Orders\Domain\InventoryAvailability\InventoryAvailabilityRepository;
+use Manager\Orders\Domain\InventoryAvailability\ProjectionApplyOutcome;
 
 final readonly class MySqlInventoryAvailabilityRepository implements InventoryAvailabilityRepository
 {
@@ -38,22 +39,41 @@ final readonly class MySqlInventoryAvailabilityRepository implements InventoryAv
 		);
 	}
 
-	public function apply(InventoryAvailability $availability): void
+	public function apply(InventoryAvailability $availability): ProjectionApplyOutcome
 	{
 		$this->ensureTransactionIsActive();
 
-		$this->connection->table(self::TABLE)->upsert(
-			[[
-				'product_id' => $availability->productId(),
-				'stock_item_id' => $availability->stockItemId(),
-				'on_hand' => $availability->onHand(),
-				'reserved' => $availability->reserved(),
-				'source_occurred_at' => $this->utcDateTime($availability->sourceOccurredAt()),
-				'updated_at' => $this->utcDateTime($availability->updatedAt()),
-			]],
-			['product_id'],
-			['stock_item_id', 'on_hand', 'reserved', 'source_occurred_at', 'updated_at']
+		$sourceOccurredAt = $this->utcDateTime($availability->sourceOccurredAt());
+		$affectedRows = $this->connection->affectingStatement(
+			sprintf(
+				'INSERT INTO %1$s (product_id, stock_item_id, on_hand, reserved, source_occurred_at, updated_at) '
+				. 'VALUES (?, ?, ?, ?, ?, ?) AS incoming '
+				. 'ON DUPLICATE KEY UPDATE '
+				. 'stock_item_id = IF(incoming.source_occurred_at > %1$s.source_occurred_at, incoming.stock_item_id, %1$s.stock_item_id), '
+				. 'on_hand = IF(incoming.source_occurred_at > %1$s.source_occurred_at, incoming.on_hand, %1$s.on_hand), '
+				. 'reserved = IF(incoming.source_occurred_at > %1$s.source_occurred_at, incoming.reserved, %1$s.reserved), '
+				. 'updated_at = IF(incoming.source_occurred_at > %1$s.source_occurred_at, incoming.updated_at, %1$s.updated_at), '
+				. 'source_occurred_at = IF(incoming.source_occurred_at > %1$s.source_occurred_at, incoming.source_occurred_at, %1$s.source_occurred_at)',
+				self::TABLE
+			),
+			[
+				$availability->productId(),
+				$availability->stockItemId(),
+				$availability->onHand(),
+				$availability->reserved(),
+				$sourceOccurredAt,
+				$this->utcDateTime($availability->updatedAt()),
+			]
 		);
+
+		return match ($affectedRows) {
+			1, 2 => ProjectionApplyOutcome::APPLIED,
+			0 => ProjectionApplyOutcome::STALE,
+			default => throw new LogicException(sprintf(
+				'The Inventory availability projection write returned the unexpected affected-row count <%d>.',
+				$affectedRows
+			)),
+		};
 	}
 
 	private function ensureTransactionIsActive(): void

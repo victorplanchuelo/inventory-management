@@ -8,5 +8,5 @@ interface InventoryAvailabilityRepository
 {
 	public function findByProductId(string $productId): ?InventoryAvailability;
 
-	public function apply(InventoryAvailability $availability): void;
+	public function apply(InventoryAvailability $availability): ProjectionApplyOutcome;
 }

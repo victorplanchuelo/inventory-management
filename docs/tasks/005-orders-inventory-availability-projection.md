@@ -1,6 +1,7 @@
 # Task 05 — Orders Inventory Availability Projection
 
-**Status:** In progress (Phase 1 pending review)  
+**Status:** In progress (Phase 2 pending review)
+
 **Scope:** Orders bounded context  
 **Phase:** Cross-Context Read Models
 

@@ -4,22 +4,29 @@ declare(strict_types=1);
 
 namespace Manager\Orders\Infrastructure\IntegrationEvent;
 
+use DateTimeZone;
 use InvalidArgumentException;
 use Manager\Orders\Application\InventoryAvailability\Update\Exception\InvalidInventoryStockEvent;
 use Manager\Orders\Application\InventoryAvailability\Update\InventoryStockState;
 use Manager\Orders\Application\InventoryAvailability\Update\UpdateInventoryAvailability;
+use Manager\Orders\Domain\InventoryAvailability\ProjectionApplyOutcome;
 use Manager\Shared\Application\Inbox\AggregateVersionPolicy;
 use Manager\Shared\Application\Inbox\NoOrderingAggregateVersionPolicy;
 use Manager\Shared\Application\IntegrationEvent\IntegrationEventEnvelope;
 use Manager\Shared\Application\IntegrationEvent\IntegrationEventSubscriber;
 use Manager\Shared\Domain\ValueObject\SimpleUuid;
+use Psr\Log\LoggerInterface;
 
 final readonly class InventoryStockProjectionSubscriber implements IntegrationEventSubscriber
 {
 	private const AGGREGATE_TYPE = 'stock_item';
 	private const CONSUMER_NAME = 'orders.inventory_availability_projection';
+	private const STALE_LOG_MESSAGE = 'orders.inventory_availability.projection.stale';
 
-	public function __construct(private UpdateInventoryAvailability $update) {}
+	public function __construct(
+		private UpdateInventoryAvailability $update,
+		private LoggerInterface $logger,
+	) {}
 
 	/**
 	 * @return array<string, list<string>>
@@ -78,7 +85,23 @@ final readonly class InventoryStockProjectionSubscriber implements IntegrationEv
 			throw InvalidInventoryStockEvent::becauseAvailableDoesNotMatch($available, $onHand - $reserved);
 		}
 
-		($this->update)(new InventoryStockState($productId, $stockItemId, $onHand, $reserved, $event->occurredAt,));
+		$outcome = ($this->update)(new InventoryStockState(
+			$productId,
+			$stockItemId,
+			$onHand,
+			$reserved,
+			$event->occurredAt,
+		));
+
+		if ($outcome === ProjectionApplyOutcome::STALE) {
+			$this->logger->info(self::STALE_LOG_MESSAGE, [
+				'event_id' => $event->eventId,
+				'product_id' => $productId,
+				'source_occurred_at' => $event->occurredAt
+					->setTimezone(new DateTimeZone('UTC'))
+					->format('Y-m-d\TH:i:s\Z'),
+			]);
+		}
 	}
 
 	/**

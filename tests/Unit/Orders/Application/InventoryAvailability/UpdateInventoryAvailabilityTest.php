@@ -9,10 +9,12 @@ use Manager\Orders\Application\InventoryAvailability\Update\InventoryStockState;
 use Manager\Orders\Application\InventoryAvailability\Update\UpdateInventoryAvailability;
 use Manager\Orders\Domain\InventoryAvailability\InventoryAvailability;
 use Manager\Orders\Domain\InventoryAvailability\InventoryAvailabilityRepository;
+use Manager\Orders\Domain\InventoryAvailability\ProjectionApplyOutcome;
 use Mockery;
 use PHPUnit\Framework\Attributes\Test;
 use RuntimeException;
 use Tests\Shared\Domain\UuidMother;
+use Tests\Unit\Orders\Application\Support\RecordingInventoryAvailabilityRepository;
 use Tests\Unit\Orders\OrdersUnitTestCase;
 
 final class UpdateInventoryAvailabilityTest extends OrdersUnitTestCase
@@ -32,7 +34,8 @@ final class UpdateInventoryAvailabilityTest extends OrdersUnitTestCase
 				$applied = $availability;
 
 				return true;
-			}));
+			}))
+			->andReturn(ProjectionApplyOutcome::APPLIED);
 
 		(new UpdateInventoryAvailability($repository))(new InventoryStockState(
 			$productId,
@@ -65,7 +68,8 @@ final class UpdateInventoryAvailabilityTest extends OrdersUnitTestCase
 				$applied = $availability;
 
 				return true;
-			}));
+			}))
+			->andReturn(ProjectionApplyOutcome::APPLIED);
 
 		(new UpdateInventoryAvailability($repository))(new InventoryStockState(
 			UuidMother::create(),
@@ -77,6 +81,22 @@ final class UpdateInventoryAvailabilityTest extends OrdersUnitTestCase
 
 		self::assertInstanceOf(InventoryAvailability::class, $applied);
 		self::assertSame('2026-11-24T12:00:00Z', $applied->sourceOccurredAt()->format('Y-m-d\TH:i:s\Z'));
+	}
+
+	#[Test]
+	public function it_should_return_the_projection_apply_outcome(): void
+	{
+		$repository = new RecordingInventoryAvailabilityRepository(ProjectionApplyOutcome::STALE);
+
+		$outcome = (new UpdateInventoryAvailability($repository))(new InventoryStockState(
+			UuidMother::create(),
+			UuidMother::create(),
+			10,
+			0,
+			new DateTimeImmutable('2026-11-24T12:00:00Z'),
+		));
+
+		self::assertSame(ProjectionApplyOutcome::STALE, $outcome);
 	}
 
 	#[Test]

@@ -6,11 +6,14 @@ namespace Tests\Unit\Orders\Application\Support;
 
 use Manager\Orders\Domain\InventoryAvailability\InventoryAvailability;
 use Manager\Orders\Domain\InventoryAvailability\InventoryAvailabilityRepository;
+use Manager\Orders\Domain\InventoryAvailability\ProjectionApplyOutcome;
 
 final class RecordingInventoryAvailabilityRepository implements InventoryAvailabilityRepository
 {
 	/** @var list<InventoryAvailability> */
 	private array $applied = [];
+
+	public function __construct(private ProjectionApplyOutcome $outcome = ProjectionApplyOutcome::APPLIED) {}
 
 	public function findByProductId(string $productId): ?InventoryAvailability
 	{
@@ -23,9 +26,11 @@ final class RecordingInventoryAvailabilityRepository implements InventoryAvailab
 		return null;
 	}
 
-	public function apply(InventoryAvailability $availability): void
+	public function apply(InventoryAvailability $availability): ProjectionApplyOutcome
 	{
 		$this->applied[] = $availability;
+
+		return $this->outcome;
 	}
 
 	/**

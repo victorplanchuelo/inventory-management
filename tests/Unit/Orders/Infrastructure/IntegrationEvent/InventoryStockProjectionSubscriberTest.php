@@ -6,14 +6,18 @@ namespace Tests\Unit\Orders\Infrastructure\IntegrationEvent;
 
 use Manager\Orders\Application\InventoryAvailability\Update\Exception\InvalidInventoryStockEvent;
 use Manager\Orders\Application\InventoryAvailability\Update\UpdateInventoryAvailability;
+use Manager\Orders\Domain\InventoryAvailability\ProjectionApplyOutcome;
 use Manager\Orders\Infrastructure\IntegrationEvent\InventoryStockProjectionSubscriber;
 use Manager\Shared\Application\Inbox\NoOrderingAggregateVersionPolicy;
 use Manager\Shared\Application\IntegrationEvent\Exception\PermanentIntegrationEventFailure;
 use Manager\Shared\Application\IntegrationEvent\IntegrationEventEnvelope;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 use Tests\Shared\Domain\UuidMother;
 use Tests\Shared\Infrastructure\IntegrationEvent\IntegrationEventFixture;
+use Tests\Shared\Infrastructure\PhpUnit\CollectingLogger;
 use Tests\Unit\Orders\Application\Support\RecordingInventoryAvailabilityRepository;
 use Tests\Unit\Orders\OrdersUnitTestCase;
 
@@ -183,6 +187,37 @@ final class InventoryStockProjectionSubscriberTest extends OrdersUnitTestCase
 		yield 'available' => ['available', '8'];
 	}
 
+	#[Test]
+	public function it_should_not_log_an_applied_projection_outcome(): void
+	{
+		$logger = new CollectingLogger();
+		$repository = new RecordingInventoryAvailabilityRepository();
+		$event = $this->event('inventory.stock_added');
+
+		$this->subscriber($repository, $logger)($event);
+
+		self::assertSame([], $logger->records());
+	}
+
+	#[Test]
+	public function it_should_log_a_stale_projection_outcome(): void
+	{
+		$logger = new CollectingLogger();
+		$repository = new RecordingInventoryAvailabilityRepository(ProjectionApplyOutcome::STALE);
+		$event = $this->event('inventory.stock_added');
+
+		$this->subscriber($repository, $logger)($event);
+
+		$records = $logger->records();
+
+		self::assertCount(1, $records);
+		self::assertSame('info', $records[0]['level']);
+		self::assertSame('orders.inventory_availability.projection.stale', $records[0]['message']);
+		self::assertSame($event->eventId, $records[0]['context']['event_id']);
+		self::assertSame($event->payload['productId'], $records[0]['context']['product_id']);
+		self::assertSame('2026-11-24T12:00:00Z', $records[0]['context']['source_occurred_at']);
+	}
+
 	private function assertEventIsMapped(string $eventName): void
 	{
 		$repository = new RecordingInventoryAvailabilityRepository();
@@ -217,9 +252,13 @@ final class InventoryStockProjectionSubscriberTest extends OrdersUnitTestCase
 	}
 
 	private function subscriber(
-		RecordingInventoryAvailabilityRepository $repository
+		RecordingInventoryAvailabilityRepository $repository,
+		?LoggerInterface $logger = null,
 	): InventoryStockProjectionSubscriber {
-		return new InventoryStockProjectionSubscriber(new UpdateInventoryAvailability($repository));
+		return new InventoryStockProjectionSubscriber(
+			new UpdateInventoryAvailability($repository),
+			$logger ?? new NullLogger(),
+		);
 	}
 
 	/**

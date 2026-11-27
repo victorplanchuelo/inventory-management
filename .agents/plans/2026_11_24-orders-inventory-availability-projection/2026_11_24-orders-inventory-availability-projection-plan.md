@@ -696,7 +696,7 @@ This phase removes the Phase 1 production limitation. No new endpoint or table i
   - `it_should_dead_letter_an_unsupported_event_version`
   - `it_should_dead_letter_a_malformed_payload`
   - `it_should_roll_back_the_projection_and_inbox_on_a_projection_write_failure`
-  - `it_should_not_acknowledge_before_the_transaction_commits`
+  - `it_should_not_mark_the_inbox_record_processed_before_the_projection_write_finishes`
   - `it_should_leave_the_projection_unchanged_when_the_inbox_claim_fails`
 - `tests/Api/Orders/Infrastructure/InventoryAvailability/GetInventoryAvailabilityControllerTest.php`
   - `it_should_return_the_projection_after_a_stale_event_was_ignored`
@@ -708,33 +708,33 @@ This phase removes the Phase 1 production limitation. No new endpoint or table i
 
 #### To-do actions
 
-- [ ] Add `ProjectionApplyOutcome` and change the repository and update-use-case signatures.
-- [ ] Implement the atomic `INSERT ... ON DUPLICATE KEY UPDATE` with the strict `sourceOccurredAt` guard. Assign `source_occurred_at` last and use the affected-row count to return `APPLIED` or `STALE`.
-- [ ] Verify that `PDO::MYSQL_ATTR_FOUND_ROWS` is not enabled. Add a test that an equal-timestamp or older event returns `STALE` and leaves the row unchanged.
-- [ ] Ensure the repository still enforces an active transaction and never commits or rolls back itself.
-- [ ] Log projection-level stale outcomes in the subscriber without changing the Inbox outcome.
-- [ ] Add the ordering, concurrency and failure tests listed above. Use `pcntl_fork`, socket barriers, a second real MySQL connection and `information_schema.processlist` following `StockReservationConcurrencyTest.php` and `InboxProcessorDuplicateRaceTest.php`. Do not infer lock waits from fixed sleeps. Skip process-level tests only when `pcntl` is unavailable and document the skip.
-- [ ] Verify the first-insert race deterministically: one worker inserts and holds the transaction open, the second worker blocks on the primary key, the first commits, and the second resolves through the duplicate-key path without a duplicate row.
-- [ ] Verify the two-update race deterministically: one worker applies and holds the row lock, the second waits, the first commits, and the second compares timestamps and either applies or returns `STALE`.
-- [ ] Update the projection architecture document with the strict policy, equal-timestamp limitation, first-insert behavior, lock-wait behavior and the fact that the projection does not claim aggregate-version ordering.
-- [ ] Update `docs/architecture/open-decisions.md` for OD-002.
-- [ ] Verify the changes in terms of typechecking, linting and tests using `docker compose exec -T app php vendor/bin/ecs check`, `docker compose exec -T app php vendor/bin/phpstan analyse --no-progress --memory-limit=1G` and `docker compose exec -T app php vendor/bin/phpunit`. Fix issues if any. Do not add or modify PHPStan baseline entries.
-- [ ] STOP. Present the changes, concurrency evidence and verification results to the user for review. Suggest the commit message `feat(orders): harden inventory projection ordering`. Do NOT proceed to Phase 3 until the user explicitly asks.
+- [x] Add `ProjectionApplyOutcome` and change the repository and update-use-case signatures.
+- [x] Implement the atomic `INSERT ... ON DUPLICATE KEY UPDATE` with the strict `sourceOccurredAt` guard. Assign `source_occurred_at` last and use the affected-row count to return `APPLIED` or `STALE`.
+- [x] Verify that `PDO::MYSQL_ATTR_FOUND_ROWS` is not enabled. Add a test that an equal-timestamp or older event returns `STALE` and leaves the row unchanged.
+- [x] Ensure the repository still enforces an active transaction and never commits or rolls back itself.
+- [x] Log projection-level stale outcomes in the subscriber without changing the Inbox outcome.
+- [x] Add the ordering, concurrency and failure tests listed above. Use `pcntl_fork`, socket barriers, a second real MySQL connection and a connection-specific lock-wait check that joins `performance_schema.data_lock_waits`, `performance_schema.threads` and `performance_schema.data_locks`, filters by the worker’s `CONNECTION_ID()` as `PROCESSLIST_ID`, and requires a waiting `RECORD` lock on `orders_inventory_availability`. This avoids global counters and proves that the worker’s concrete connection is blocked. The Docker testing user receives the required `SELECT` grants in `create-testing-database.sh`. Do not infer lock waits from fixed sleeps. Skip process-level tests only when `pcntl` is unavailable and document the skip.
+- [x] Verify the first-insert race deterministically: one worker inserts and holds the transaction open, the second worker blocks on the primary key, the first commits, and the second resolves through the duplicate-key path without a duplicate row.
+- [x] Verify the two-update race deterministically: one worker applies and holds the row lock, the second waits, the first commits, and the second compares timestamps and either applies or returns `STALE`.
+- [x] Update the projection architecture document with the strict policy, equal-timestamp limitation, first-insert behavior, lock-wait behavior and the fact that the projection does not claim aggregate-version ordering.
+- [x] Update `docs/architecture/open-decisions.md` for OD-002.
+- [x] Verify the changes in terms of typechecking, linting and tests using `docker compose exec -T app php vendor/bin/ecs check`, `docker compose exec -T app php vendor/bin/phpstan analyse --no-progress --memory-limit=1G` and `docker compose exec -T app php vendor/bin/phpunit`. Fix issues if any. Do not add or modify PHPStan baseline entries.
+- [x] STOP. Present the changes, concurrency evidence and verification results to the user for review. Suggest the commit message `feat(orders): harden inventory projection ordering`. Do NOT proceed to Phase 3 until the user explicitly asks.
 
 #### Verification
 
-- [ ] Run `docker compose exec -T app php vendor/bin/phpunit tests/Unit/Orders tests/Integration/Orders tests/Api/Orders`.
-- [ ] Run `docker compose exec -T app php vendor/bin/phpunit` to check the existing suites.
-- [ ] Run `docker compose exec -T app php vendor/bin/ecs check` over every changed path, then over the full project if the changed paths pass.
-- [ ] Run `docker compose exec -T app php vendor/bin/phpstan analyse --no-progress --memory-limit=1G`.
-- [ ] Verify that `phpstan-baseline.neon` was not added to, removed from or modified.
-- [ ] Verify that an older event, an equal-timestamp event and a stale event arriving during a concurrent update all leave the newer projection intact.
-- [ ] Verify that no deadlock, duplicate projection or lost newer state occurs in the first-insert race.
-- [ ] Verify that no commit, push or pull request is created without explicit approval.
+- [x] Run `docker compose exec -T app php vendor/bin/phpunit tests/Unit/Orders tests/Integration/Orders tests/Api/Orders`.
+- [x] Run `docker compose exec -T app php vendor/bin/phpunit` to check the existing suites.
+- [x] Run `docker compose exec -T app php vendor/bin/ecs check` over every changed path, then over the full project if the changed paths pass.
+- [x] Run `docker compose exec -T app php vendor/bin/phpstan analyse --no-progress --memory-limit=1G`.
+- [x] Verify that `phpstan-baseline.neon` was not added to, removed from or modified.
+- [x] Verify that an older event, an equal-timestamp event and a stale event arriving during a concurrent update all leave the newer projection intact.
+- [x] Verify that no deadlock, duplicate projection or lost newer state occurs in the first-insert race.
+- [x] Verify that no commit, push or pull request is created without explicit approval.
 
 #### Stop
 
-- [ ] STOP. Present the full diff, concurrency test evidence and verification results for review. Suggest the commit message `feat(orders): harden inventory projection ordering`. Do not proceed to Phase 3 until the user explicitly asks.
+- [x] STOP. Present the full diff, concurrency test evidence and verification results for review. Suggest the commit message `feat(orders): harden inventory projection ordering`. Do not proceed to Phase 3 until the user explicitly asks.
 
 ### Phase 3: Initialization and reconciliation
 

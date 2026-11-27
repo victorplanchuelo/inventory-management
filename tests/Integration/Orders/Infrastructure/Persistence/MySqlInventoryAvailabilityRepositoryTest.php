@@ -9,6 +9,7 @@ use DateTimeZone;
 use LogicException;
 use Manager\Orders\Domain\InventoryAvailability\InventoryAvailability;
 use Manager\Orders\Domain\InventoryAvailability\InventoryAvailabilityRepository;
+use Manager\Orders\Domain\InventoryAvailability\ProjectionApplyOutcome;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Integration\Orders\OrdersIntegrationTestCase;
 use Tests\Shared\Domain\UuidMother;
@@ -29,7 +30,9 @@ final class MySqlInventoryAvailabilityRepositoryTest extends OrdersIntegrationTe
 	{
 		$availability = $this->availability();
 
-		$this->connection->transaction(fn () => $this->repository->apply($availability));
+		$outcome = $this->connection->transaction(fn () => $this->repository->apply($availability));
+
+		self::assertSame(ProjectionApplyOutcome::APPLIED, $outcome);
 
 		$row = $this->connection->table('orders_inventory_availability')
 			->where('product_id', $availability->productId())
@@ -45,7 +48,7 @@ final class MySqlInventoryAvailabilityRepositoryTest extends OrdersIntegrationTe
 	}
 
 	#[Test]
-	public function it_should_update_an_existing_projection(): void
+	public function it_should_update_an_existing_projection_with_a_newer_source_time(): void
 	{
 		$availability = $this->availability();
 		$this->connection->transaction(fn () => $this->repository->apply($availability));
@@ -59,7 +62,9 @@ final class MySqlInventoryAvailabilityRepositoryTest extends OrdersIntegrationTe
 			new DateTimeImmutable('2026-11-24T13:00:01Z'),
 		);
 
-		$this->connection->transaction(fn () => $this->repository->apply($updated));
+		$outcome = $this->connection->transaction(fn () => $this->repository->apply($updated));
+
+		self::assertSame(ProjectionApplyOutcome::APPLIED, $outcome);
 
 		$rows = $this->connection->table('orders_inventory_availability')
 			->where('product_id', $availability->productId())
@@ -70,6 +75,48 @@ final class MySqlInventoryAvailabilityRepositoryTest extends OrdersIntegrationTe
 		self::assertSame(1, (int) $rows[0]->reserved);
 		self::assertSame('2026-11-24 13:00:00', $rows[0]->source_occurred_at);
 		self::assertSame('2026-11-24 13:00:01', $rows[0]->updated_at);
+	}
+
+	#[Test]
+	public function it_should_return_stale_and_preserve_the_projection_for_an_older_source_time(): void
+	{
+		$availability = $this->availability();
+		$this->connection->transaction(fn () => $this->repository->apply($availability));
+
+		$stale = new InventoryAvailability(
+			$availability->productId(),
+			UuidMother::create(),
+			4,
+			0,
+			new DateTimeImmutable('2026-11-24T11:00:00Z'),
+			new DateTimeImmutable('2026-11-24T13:00:00Z'),
+		);
+
+		$outcome = $this->connection->transaction(fn () => $this->repository->apply($stale));
+
+		self::assertSame(ProjectionApplyOutcome::STALE, $outcome);
+		$this->assertProjectionWasNotChanged($availability);
+	}
+
+	#[Test]
+	public function it_should_return_stale_and_preserve_the_projection_for_an_equal_source_time(): void
+	{
+		$availability = $this->availability();
+		$this->connection->transaction(fn () => $this->repository->apply($availability));
+
+		$equal = new InventoryAvailability(
+			$availability->productId(),
+			UuidMother::create(),
+			4,
+			0,
+			new DateTimeImmutable('2026-11-24T12:00:00Z'),
+			new DateTimeImmutable('2026-11-24T13:00:00Z'),
+		);
+
+		$outcome = $this->connection->transaction(fn () => $this->repository->apply($equal));
+
+		self::assertSame(ProjectionApplyOutcome::STALE, $outcome);
+		$this->assertProjectionWasNotChanged($availability);
 	}
 
 	#[Test]
@@ -139,6 +186,20 @@ final class MySqlInventoryAvailabilityRepositoryTest extends OrdersIntegrationTe
 		self::assertNotNull($found);
 		self::assertSame('2026-11-24T12:00:00Z', $found->sourceOccurredAt()->format('Y-m-d\TH:i:s\Z'));
 		self::assertSame('2026-11-24T12:00:01Z', $found->updatedAt()->format('Y-m-d\TH:i:s\Z'));
+	}
+
+	private function assertProjectionWasNotChanged(InventoryAvailability $availability): void
+	{
+		$rows = $this->connection->table('orders_inventory_availability')
+			->where('product_id', $availability->productId())
+			->get();
+
+		self::assertCount(1, $rows);
+		self::assertSame($availability->stockItemId(), $rows[0]->stock_item_id);
+		self::assertSame(10, (int) $rows[0]->on_hand);
+		self::assertSame(3, (int) $rows[0]->reserved);
+		self::assertSame('2026-11-24 12:00:00', $rows[0]->source_occurred_at);
+		self::assertSame('2026-11-24 12:00:01', $rows[0]->updated_at);
 	}
 
 	private function availability(): InventoryAvailability

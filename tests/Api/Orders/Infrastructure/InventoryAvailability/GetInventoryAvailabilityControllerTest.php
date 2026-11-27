@@ -6,8 +6,11 @@ namespace Tests\Api\Orders\Infrastructure\InventoryAvailability;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Manager\Orders\Infrastructure\IntegrationEvent\InventoryStockProjectionSubscriber;
+use Manager\Shared\Application\Inbox\InboxProcessor;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Shared\Domain\UuidMother;
+use Tests\Shared\Infrastructure\IntegrationEvent\IntegrationEventFixture;
 use Tests\Shared\TestCase;
 
 final class GetInventoryAvailabilityControllerTest extends TestCase
@@ -49,6 +52,46 @@ final class GetInventoryAvailabilityControllerTest extends TestCase
 			'title' => 'Inventory availability projection not found',
 			'status' => 404,
 			'detail' => 'No Inventory availability projection is available for this product yet. This does not mean that the product has no stock.',
+			'advisory' => true,
+			'consistency' => 'eventually_consistent',
+		]);
+	}
+
+	#[Test]
+	public function it_should_return_the_projection_after_a_stale_event_was_ignored(): void
+	{
+		$productId = UuidMother::create();
+		$stockItemId = UuidMother::create();
+		$this->seedProjection($productId, $stockItemId);
+
+		$event = IntegrationEventFixture::envelope([
+			'eventId' => UuidMother::create(),
+			'eventName' => 'inventory.stock_added',
+			'aggregateId' => $stockItemId,
+			'aggregateVersion' => null,
+			'occurredAt' => '2026-11-24T11:00:00Z',
+			'payload' => [
+				'stockItemId' => $stockItemId,
+				'productId' => $productId,
+				'onHand' => 99,
+				'reserved' => 0,
+				'available' => 99,
+			],
+		]);
+
+		app(InboxProcessor::class)->process($event, app(InventoryStockProjectionSubscriber::class));
+
+		$response = $this->getJson('/orders/inventory-availability/' . $productId);
+
+		$response->assertOk();
+		$response->assertExactJson([
+			'productId' => $productId,
+			'stockItemId' => $stockItemId,
+			'onHand' => 10,
+			'reserved' => 3,
+			'available' => 7,
+			'sourceOccurredAt' => '2026-11-24T12:00:00Z',
+			'projectionUpdatedAt' => '2026-11-24T12:00:01Z',
 			'advisory' => true,
 			'consistency' => 'eventually_consistent',
 		]);

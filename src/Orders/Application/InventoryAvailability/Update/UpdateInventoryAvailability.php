@@ -8,14 +8,15 @@ use DateTimeImmutable;
 use DateTimeZone;
 use Manager\Orders\Domain\InventoryAvailability\InventoryAvailability;
 use Manager\Orders\Domain\InventoryAvailability\InventoryAvailabilityRepository;
+use Manager\Orders\Domain\InventoryAvailability\ProjectionApplyOutcome;
 
 final readonly class UpdateInventoryAvailability
 {
 	public function __construct(private InventoryAvailabilityRepository $repository) {}
 
-	public function __invoke(InventoryStockState $state): void
+	public function __invoke(InventoryStockState $state): ProjectionApplyOutcome
 	{
-		$this->repository->apply(new InventoryAvailability(
+		return $this->repository->apply(new InventoryAvailability(
 			$state->productId,
 			$state->stockItemId,
 			$state->onHand,
