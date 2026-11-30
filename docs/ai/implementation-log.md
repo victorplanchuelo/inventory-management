@@ -50,6 +50,64 @@ Use one entry per task. Keep the log brief and factual.
 
 ## Log
 
+### 2026-11-28 — Task 005 Phase 3: Fenced Snapshot Initialization and Reconciliation
+
+**Objective**
+
+- Implement controlled Inventory-owned snapshot export and Orders-owned snapshot import for initialization and reconciliation without stopping the live consumer or assuming permanent Outbox history.
+- Repair the equal-second reconciliation flaw: a snapshot row whose Inventory `updated_at` equals the last applied event timestamp must still advance the Orders watermark.
+- Resolve OD-004 with an Inventory reconciliation fence and leave Task005 as `Implemented (pending review)` awaiting human review.
+
+**Research**
+
+- Files inspected: `MySqlStockItemRepository`, `StockItemPersistenceMapper`, `StockItemTransaction`, all Inventory stock command handlers, `MySqlInventoryAvailabilityRepository`, `InventoryServiceProvider`, `OrdersServiceProvider`, `bootstrap/app.php`, `InventoryIntegrationTestCase`, `OrdersIntegrationTestCase`, `docs/architecture/orders-inventory-availability-projection.md`, `docs/architecture/open-decisions.md` and `docs/tasks/005-orders-inventory-availability-projection.md`.
+- Existing behavior: Phases 1 and 2 were committed (`7ee84f9`, `9f9b7e5`); no snapshot export/import DTOs, readers, parsers, console commands or tests existed, and OD-004 was `Open`.
+- Reused contracts: `InventoryAvailabilityRepository::apply()`, `ProjectionApplyOutcome`, `TransactionalSession`, `OutboxConnectionFactory`, `SimpleUuid`, and the `withSessionTimeZone` UTC verification pattern.
+- Verified facts: `inventory_stock_items.updated_at` is assigned in UTC inside `MySqlStockItemRepository::save()` after the domain event's `occurredAt` and persisted as second-precision `DATETIME`, so `updated_at >= occurredAt` holds for every committed state; `orders_inventory_availability` enforces the strict `sourceOccurredAt > stored` watermark guard atomically.
+- Flaw found: using the per-row `updated_at` as the snapshot watermark cannot repair an event and a newer Inventory state that share the same second. The import rejects the snapshot as `STALE`, and repeated exports can keep the same second indefinitely. Relaxing the strict comparison to `>=` would let an old snapshot overwrite a newer event.
+- Approved protocol: an Inventory mutation fence. The export takes an exclusive lock on a single fence row, computes `generatedAt` strictly after every included row `updated_at`, holds the fence until `generatedAt + 1 second`, then commits. Every stock mutation takes a shared lock on the same row and waits while the fence is active. Included events are therefore strictly older than `generatedAt`; post-export events are strictly newer.
+
+**Approved Plan**
+
+- Files created/modified: Inventory fence migration, `StockMutationGate`, `MySqlStockMutationGate`, `StockItemTransaction`, snapshot DTOs, `InventoryStockSnapshotReader::readConsistent()`, `MySqlInventoryStockSnapshotReader`, `ExportInventoryStockSnapshot` and `ExportInventoryStockSnapshotCommand`; Orders `InventoryAvailabilitySnapshot`, `InvalidInventoryAvailabilitySnapshot`, `SnapshotTimestamp`, `InventoryAvailabilitySnapshotParser`, `ImportInventoryAvailabilitySnapshot`, `ImportInventoryAvailabilitySnapshotResult` and `ImportInventoryAvailabilitySnapshotCommand`; `InventoryServiceProvider`, `OrdersServiceProvider`, `bootstrap/app.php`; Inventory and Orders integration/command/unit test suites; `docs/architecture/orders-inventory-availability-projection.md`, `docs/architecture/open-decisions.md`, `docs/tasks/README.md`, `docs/tasks/005-orders-inventory-availability-projection.md` and this log.
+- Design: Inventory exports `schemaVersion: 1`, a `generatedAt` fence and rows with `updated_at` as `sourceOccurredAt` using temp-file + atomic `rename()`; Orders validates the envelope, all rows, duplicate `productId` values and `sourceOccurredAt < generatedAt` before starting one `TransactionalSession` transaction, then applies every row with `generatedAt` as the watermark through `InventoryAvailabilityRepository::apply()`.
+- Planned tests: Inventory snapshot export quantities, `updated_at` watermark, empty snapshot, `updated_at >= occurredAt` invariant with real command handlers, `generatedAt` strictly after every row watermark, fence row persistence, gate blocking while `fence_until` is active, real cross-transaction fence blocking in both directions, non-UTC session timezone export/import/comparison, full-write verification, atomic temp-file export and unwritable-path failure; Orders snapshot creation, stale/newer updates, equal-second repair, old snapshot versus newer event, rollback on mid-transaction failure, invalid/duplicate/watermark rejection without partial writes, idempotent re-import, concurrent live events preserved during import, and CLI import error handling.
+- Acceptance criteria: `docs/tasks/005-orders-inventory-availability-projection.md`, Phase 3.
+
+**Implementation**
+
+- Changes made: added `inventory_stock_mutation_fence` with one seeded row and UTC `fence_until`; added `StockMutationGate` and `MySqlStockMutationGate`; made `StockItemTransaction` enter the gate before every stock operation; rewrote the Inventory snapshot reader to take the fence, read a consistent cut, set `fence_until = generatedAt + 1 second`, hold the fence and return the snapshot; implemented the export command with full-byte-count verification and atomic file publication; implemented the Orders snapshot value object, parser, import use case and command using `generatedAt` as the watermark; wired bindings; promoted `withSessionTimeZone` to `InventoryIntegrationTestCase`; added equal-second, old-snapshot, fence-blocking, watermark-validation and concurrency coverage, including two real cross-transaction fence scenarios with independent MySQL connections and `performance_schema` lock observation; updated the projection architecture document, OD-004, Task005 and the plan.
+- Decisions taken: snapshot rows omit `available` and `aggregateVersion`; validation fails before opening the database transaction; the import applies `generatedAt` to every row rather than the per-row `sourceOccurredAt`; Inventory stock writes pause for roughly one to two seconds per export; exports and imports run during low traffic; all stock write paths must use `StockItemTransaction`.
+- Discarded changes and reasons: no Outbox replay requirement, no cross-context database access from Orders, no new transaction abstraction, no `aggregateVersion` column/field, no PHPStan baseline changes, no relaxation of the strict Orders watermark.
+
+**Verification**
+
+- Command: `docker compose exec -T app php artisan migrate:status --env=testing`
+- Result: all 10 migrations `Ran`, including `inventory_stock_mutation_fence`.
+- Command: `docker compose exec -T app php vendor/bin/phpunit tests/Unit/Orders tests/Integration/Orders tests/Api/Orders`
+- Result: 99 tests, 488 assertions, OK.
+- Command: `docker compose exec -T app php vendor/bin/phpunit tests/Integration/Inventory`
+- Result: 73 tests, 512 assertions, OK.
+- Command: `docker compose exec -T app php vendor/bin/phpunit`
+- Result: 785 tests, 3,038 assertions, OK.
+- Command: `docker compose exec -T app php vendor/bin/ecs check` over all Phase 3 changed paths
+- Result: OK (no errors).
+- Command: `docker compose exec -T app php vendor/bin/phpstan analyse --no-progress --memory-limit=1G`
+- Result: OK, no errors and `phpstan-baseline.neon` unchanged.
+- Coupling check: confirmed `src/Orders` contains no references to `Manager\Inventory`, `inventory_stock_items`, `inventory_stock_reservations`, `StockItemEloquentModel`, or `MySqlStockItemRepository`.
+- Reconciliation evidence: equal-second snapshot repair and old-snapshot-versus-newer-event tests pass; the gate blocks stock mutations while `fence_until` is active; the export sets `fence_until = generatedAt + 1 second`.
+- Fence concurrency evidence: with an open writer holding the shared fence lock, the exporter's `FOR UPDATE` request was observed in `performance_schema.data_lock_waits` blocked by that connection's `S` record lock; after the writer committed, the snapshot included its `on_hand = 15` state and `generatedAt` was later than both the row watermark and the writer's event. With the exporter holding the exclusive fence lock, the writer's shared request was observed blocked by the exporter's `X` record lock; after release, the writer committed `on_hand = 15` and its event `occurred_at` was strictly later than `generatedAt`.
+- Publication evidence: the export command compares the number of bytes written with the encoded payload length and fails before `rename()` on a short write; the command test confirms the final file is complete and no temporary file remains.
+- Commit: Phase 3 was committed locally as `feat(orders): initialize inventory projection from fenced snapshots`; nothing was pushed and no pull request was created.
+- Environment: Docker app container with PHP 8.3.36, MySQL 8.0.32 and RabbitMQ services.
+- Tests not executed and reasons: none.
+
+**Human Review**
+
+- Can I explain the change without assistance? Pending human review.
+- What would I change if I had more time? Add producer-owned aggregate versions to eliminate event-to-event second-precision ties (OD-002).
+- What technical debt remains? Event-to-event equal-second ordering remains ambiguous without `aggregateVersion` (OD-002); the fence pauses Inventory stock writes briefly during export; Task005 Phase 3 is committed locally but awaits explicit approval before marking Task005 `Verified`.
+
 ### 2026-11-25 — Task 005 Phase 2: Strict Ordering and Failure Hardening
 
 **Objective**

@@ -23,6 +23,7 @@ use Manager\Inventory\Domain\ValueObject\ProductId;
 use Manager\Inventory\Domain\ValueObject\Quantity;
 use Manager\Inventory\Domain\ValueObject\ReservationId;
 use Manager\Inventory\Domain\ValueObject\StockItemId;
+use Manager\Inventory\Infrastructure\Persistence\MySqlStockMutationGate;
 use Manager\Inventory\Infrastructure\Persistence\Repositories\MySqlStockItemRepository;
 use Manager\Shared\Application\Outbox\OutboxRecorder;
 use Manager\Shared\Application\Transaction\TransactionalSession;
@@ -338,7 +339,8 @@ final class StockRegistrationAndAdditionAtomicityTest extends InventoryIntegrati
 	{
 		return new StockItemTransaction(
 			new MySqlTransactionalSession($this->connection),
-			new StockItemIntegrationEventRecorder($recorder, new StockItemIntegrationEventMapper())
+			new StockItemIntegrationEventRecorder($recorder, new StockItemIntegrationEventMapper()),
+			new MySqlStockMutationGate($this->connection)
 		);
 	}
 

@@ -6,6 +6,8 @@ use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Support\Facades\Route;
+use Manager\Inventory\Infrastructure\Console\ExportInventoryStockSnapshotCommand;
+use Manager\Orders\Infrastructure\Console\ImportInventoryAvailabilitySnapshotCommand;
 use Manager\Shared\Infrastructure\Bus\Event\RabbitMq\ConfigureRabbitMqCommand;
 use Manager\Shared\Infrastructure\Bus\Event\RabbitMq\ConsumeRabbitMqDomainEventsCommand;
 use Manager\Shared\Infrastructure\Bus\Event\RabbitMq\GenerateSupervisorRabbitMqConsumerFilesCommand;
@@ -39,6 +41,8 @@ return Application::configure(basePath: dirname(__DIR__))
 		ConsumeRabbitMqDomainEventsCommand::class,
 		ConsumeIntegrationRabbitMqEventsCommand::class,
 		GenerateSupervisorRabbitMqConsumerFilesCommand::class,
+		ExportInventoryStockSnapshotCommand::class,
+		ImportInventoryAvailabilitySnapshotCommand::class,
 		InboxStatusCommand::class,
 		PublishOutboxCommand::class,
 		PurgeInboxCommand::class,

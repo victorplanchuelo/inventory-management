@@ -4,7 +4,7 @@
 
 The Orders bounded context owns a local read model of the current Inventory availability for each product. Orders exposes it through an advisory query API without reading Inventory tables, repositories or models.
 
-The projection is eventually consistent. It stores only Inventory data received through the public integration events defined in [inventory-integration-events.md](inventory-integration-events.md) and, in a later phase, through a controlled Inventory snapshot export.
+The projection is eventually consistent. It stores only Inventory data received through the public integration events defined in [inventory-integration-events.md](inventory-integration-events.md) and through the controlled Inventory snapshot export and Orders import procedure.
 
 Inventory remains the source of truth for stock quantities. Orders must never treat the projection as authoritative for stock mutations.
 
@@ -136,14 +136,57 @@ A missing projection must never be interpreted as zero stock. The endpoint must 
 
 ## 6. Initialization and reconciliation
 
-A projection that never received the product's events has no row. Initialization and reconciliation use a controlled procedure:
+A projection that never received the product's events has no row. Initialization and reconciliation use a controlled Inventory-owned export and Orders-owned import. Historical Outbox replay is not assumed.
 
-1. Inventory exports a snapshot of its stock state with `schemaVersion`, `generatedAt` and one row per product.
-2. Orders imports the snapshot file and applies every row through the same ordering guard as live events, inside one Orders transaction.
+The export establishes a reconciliation fence so a snapshot can repair divergence even when an event and the newer Inventory state share the same second:
 
-The snapshot `sourceOccurredAt` is the Inventory row `updated_at`, which is never earlier than the event `occurredAt` that produced the state. Re-importing the same snapshot is idempotent. Invalid rows or duplicate product identifiers fail the import without partial changes.
+1. Inventory runs `php artisan manager:inventory:stock-snapshot:export --output=<path>`. The export opens a transaction, takes an exclusive lock on the single row of `inventory_stock_mutation_fence`, reads `inventory_stock_items`, and computes `generatedAt` as the later of the current UTC time and the maximum row `updated_at`, truncated to a whole second and increased by one second.
+2. The export sets `fence_until = generatedAt + 1 second`, holds the fence until that instant, then commits. It writes the JSON file through a temporary path, verifies that the full byte count was written, and renames it into place atomically, so a partial file is never exposed.
+3. Every Inventory stock mutation enters through `StockItemTransaction`, which acquires a shared lock on the same fence row and waits while `fence_until` is in the future. This is the gate that keeps mutations out while the snapshot cut is established.
+4. Orders runs `php artisan manager:orders:inventory-availability:import --input=<path>`. The import reads only the JSON file, validates `schemaVersion` (`1`), `generatedAt`, every row's identifiers, quantities and `sourceOccurredAt`, and duplicate `productId` values before opening a database transaction. It requires every row `sourceOccurredAt` to be strictly earlier than `generatedAt`, then applies all rows in one `TransactionalSession` transaction through `InventoryAvailabilityRepository::apply()`. No Orders code reads Inventory tables or instantiates Inventory classes.
 
-This procedure is implemented in Phase 3 of the Task005 plan. Historical Outbox replay is not assumed.
+Snapshot JSON contract:
+
+```json
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-11-24T12:00:01Z",
+  "rows": [
+    {
+      "productId": "7b0f4a3e-2f41-4f4a-9d5e-0f2a6c1b8d11",
+      "stockItemId": "b5a1c2d3-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+      "onHand": 10,
+      "reserved": 2,
+      "sourceOccurredAt": "2026-11-24T12:00:00Z"
+    }
+  ]
+}
+```
+
+- `generatedAt` and `sourceOccurredAt` are formatted in UTC with `Y-m-d\TH:i:s\Z`.
+- The snapshot omits `available` (derived on Orders reads) and `aggregateVersion` (OD-002 remains open).
+- `sourceOccurredAt` is the Inventory row `updated_at`, which is assigned by `MySqlStockItemRepository::save()` in UTC after the domain event's `occurredAt` was constructed. `updated_at >= occurredAt` holds for the committed state.
+- `generatedAt` is a reconciliation watermark, not a wall-clock claim. It is strictly later than every included row watermark and strictly earlier than every stock mutation that starts after the export fence is released.
+
+Watermark coordination and guarantee:
+
+- Included events: a stock transaction that constructed an event before the export acquired the fence holds a shared lock on the fence row, so the export waits for it to commit. Its `occurredAt` is at most its row `updated_at`, which is at most `generatedAt - 1 second`.
+- Post-export events: a stock transaction that starts after the export releases the fence waits until `fence_until`, then constructs its event. Its `occurredAt` is strictly later than `generatedAt`.
+- Therefore snapshot and event watermarks never tie. A snapshot whose row `updated_at` equals the last applied event timestamp still has `generatedAt` greater than that event, so importing it advances the Orders watermark and repairs the divergence. This is the equal-second reconciliation guarantee.
+- An old snapshot has an older `generatedAt`; it cannot overwrite a newer event because the strict Orders watermark rejects it as `STALE`.
+- An event concurrent with the import either has `occurredAt > generatedAt` and wins the Orders row lock/watermark comparison, or has `occurredAt <= generatedAt` and is already reflected in the snapshot state. The InnoDB row locks and the atomic upsert resolve the race without a cross-context transaction.
+- Re-importing the same snapshot is idempotent: missing products are `APPLIED`; existing projections with an equal or newer watermark resolve as `STALE`.
+- OD-002 remains open. The fence orders snapshot state against live events; it does not order two distinct live events that share the same `occurredAt`. That still requires a producer-owned revision or aggregate version.
+- The fence is verified with two real cross-transaction scenarios using independent MySQL connections and `performance_schema` lock observation: an open writer blocks the exporter until it commits and its state appears in the snapshot; a writer started during the export blocks on the fence and emits an event after `generatedAt`. The tests observe the actual `S`/`X` lock wait instead of inferring blocking from elapsed time.
+
+Operational limits:
+
+- Inventory stock writes pause for roughly one to two seconds per export, from fence acquisition until `fence_until`. Run exports during low traffic.
+- The export holds an exclusive lock on the fence row and shared row locks on the stock items it reads. The Orders import holds InnoDB row locks for the duration of its single transaction.
+- All Inventory stock write paths must go through `StockItemTransaction` and its `StockMutationGate`. A new write path that bypasses the gate invalidates the reconciliation guarantee.
+- The `inventory_stock_mutation_fence` table must contain its seeded row. The migration creates it with `id = 1`.
+- Event timestamps and row `updated_at` values come from Inventory hosts; the export uses the maximum row `updated_at` and the gate waits on its own clock. Assume synchronized UTC clocks. A large clock skew can lengthen the pause.
+- Contract review trigger: any future change to Inventory event timestamp generation, `MySqlStockItemRepository::save()` timestamp semantics, timestamp precision, or the stock mutation gate requires reviewing the snapshot fence contract before rollout.
 
 ## 7. Operational notes
 
@@ -151,5 +194,5 @@ This procedure is implemented in Phase 3 of the Task005 plan. Historical Outbox 
 - The projection writes share the default application connection with the Inbox.
 - Projection writes hold InnoDB row locks for the duration of the Inbox transaction. Keep the subscriber and its transaction short.
 - A stale projection outcome is expected under out-of-order delivery. It is logged, commits the Inbox record and does not trigger a retry.
-- Snapshot import may hold row locks. Run it during low traffic.
+- Snapshot export briefly gates Inventory stock writes. Snapshot import applies all rows inside a single transaction and may hold InnoDB row locks while it runs. Run both during low traffic.
 - A failed projection write rolls back both the projection row and the Inbox claim, allowing a safe retry or dead-letter.

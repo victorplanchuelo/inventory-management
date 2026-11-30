@@ -7,12 +7,14 @@ namespace Tests\Unit\Inventory\Application\Stock;
 use Manager\Inventory\Application\IntegrationEvent\StockItemIntegrationEventMapper;
 use Manager\Inventory\Application\IntegrationEvent\StockItemIntegrationEventRecorder;
 use Manager\Inventory\Application\Stock\StockItemTransaction;
+use Manager\Inventory\Application\Stock\StockMutationGate;
 use Manager\Shared\Application\Outbox\OutboxRecorder;
 use Manager\Shared\Application\Transaction\TransactionalSession;
 use Mockery;
 use PHPUnit\Framework\Attributes\Test;
 use RuntimeException;
 use Tests\Unit\Inventory\Application\Support\CollectingOutboxRecorder;
+use Tests\Unit\Inventory\Application\Support\NoOpStockMutationGate;
 use Tests\Unit\Inventory\Domain\ObjectMother\StockItemMother;
 use Tests\Unit\Inventory\InventoryUnitTestCase;
 
@@ -87,6 +89,31 @@ final class StockItemTransactionTest extends InventoryUnitTestCase
 	}
 
 	#[Test]
+	public function it_should_enter_the_stock_mutation_gate_before_the_operation(): void
+	{
+		$session = $this->immediateSession();
+		$outbox = new CollectingOutboxRecorder();
+		$entered = false;
+		$gate = $this->mockClass(StockMutationGate::class);
+		$gate->shouldReceive('enter')
+			->once()
+			->andReturnUsing(static function () use (&$entered): void {
+				$entered = true;
+			});
+		$transaction = new StockItemTransaction(
+			$session,
+			new StockItemIntegrationEventRecorder($outbox, new StockItemIntegrationEventMapper()),
+			$gate
+		);
+
+		$transaction->execute(static function () use (&$entered): array {
+			self::assertTrue($entered);
+
+			return [];
+		});
+	}
+
+	#[Test]
 	public function it_should_do_nothing_when_the_operation_returns_an_empty_list(): void
 	{
 		$session = $this->immediateSession();
@@ -112,7 +139,8 @@ final class StockItemTransactionTest extends InventoryUnitTestCase
 	{
 		return new StockItemTransaction(
 			$session,
-			new StockItemIntegrationEventRecorder($outbox, new StockItemIntegrationEventMapper())
+			new StockItemIntegrationEventRecorder($outbox, new StockItemIntegrationEventMapper()),
+			new NoOpStockMutationGate()
 		);
 	}
 }

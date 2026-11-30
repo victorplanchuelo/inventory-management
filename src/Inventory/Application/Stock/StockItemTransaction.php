@@ -14,7 +14,8 @@ final readonly class StockItemTransaction
 
 	public function __construct(
 		private TransactionalSession $session,
-		private StockItemIntegrationEventRecorder $recorder
+		private StockItemIntegrationEventRecorder $recorder,
+		private StockMutationGate $gate
 	) {}
 
 	/**
@@ -23,6 +24,8 @@ final readonly class StockItemTransaction
 	public function execute(callable $operation): void
 	{
 		$this->session->execute(function () use ($operation): void {
+			$this->gate->enter();
+
 			/** @var list<StockItem> $stockItems */
 			$stockItems = $operation();
 

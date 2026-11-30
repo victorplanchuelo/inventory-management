@@ -18,6 +18,7 @@ use Manager\Inventory\Domain\StockItemRepository;
 use Manager\Inventory\Domain\ValueObject\ProductId;
 use Manager\Inventory\Domain\ValueObject\Quantity;
 use Manager\Inventory\Domain\ValueObject\StockItemId;
+use Manager\Inventory\Infrastructure\Persistence\MySqlStockMutationGate;
 use Manager\Inventory\Infrastructure\Persistence\Repositories\MySqlStockItemRepository;
 use Manager\Shared\Application\Outbox\OutboxRecorder;
 use Manager\Shared\Domain\UuidGenerator;
@@ -217,7 +218,8 @@ final class StockBatchRetryTest extends InventoryIntegrationTestCase
 			$repository,
 			new StockItemTransaction(
 				new MySqlTransactionalSession($this->connection),
-				new StockItemIntegrationEventRecorder($this->outboxRecorder, new StockItemIntegrationEventMapper())
+				new StockItemIntegrationEventRecorder($this->outboxRecorder, new StockItemIntegrationEventMapper()),
+				new MySqlStockMutationGate($this->connection)
 			),
 			$uuidGenerator
 		);

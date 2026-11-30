@@ -26,6 +26,7 @@ use ReflectionNamedType;
 use Tests\Shared\Domain\SequenceUuidGenerator;
 use Tests\Unit\Inventory\Application\Support\CollectingOutboxRecorder;
 use Tests\Unit\Inventory\Application\Support\CountingTransactionalSession;
+use Tests\Unit\Inventory\Application\Support\NoOpStockMutationGate;
 use Tests\Unit\Inventory\Domain\ObjectMother\OrderIdMother;
 use Tests\Unit\Inventory\Domain\ObjectMother\ProductIdMother;
 use Tests\Unit\Inventory\Domain\ObjectMother\QuantityMother;
@@ -386,7 +387,8 @@ final class ReserveStockBatchCommandHandlerTest extends InventoryUnitTestCase
 			$repository,
 			new StockItemTransaction(
 				$session,
-				new StockItemIntegrationEventRecorder($outbox, new StockItemIntegrationEventMapper())
+				new StockItemIntegrationEventRecorder($outbox, new StockItemIntegrationEventMapper()),
+				new NoOpStockMutationGate()
 			),
 			$uuidGenerator
 		);

@@ -144,7 +144,7 @@ Resolved by Task006 when the Inventory integration-event catalogue was implement
 
 ### OD-004 — Projection Initialization and Reconciliation
 
-**Status:** Open
+**Status:** Decided
 
 **Context:**
 
@@ -162,15 +162,27 @@ Define:
 - How projections are reconciled with their source context.
 - Whether a controlled snapshot or synchronization mechanism is required.
 
+**Resolution:**
+
+Task005 Phase 3 establishes a controlled snapshot export/import procedure with an Inventory reconciliation fence, documented in [orders-inventory-availability-projection.md](orders-inventory-availability-projection.md):
+
+- Inventory owns snapshot export (`manager:inventory:stock-snapshot:export`). The export takes an exclusive lock on the single `inventory_stock_mutation_fence` row, reads `inventory_stock_items`, computes a `generatedAt` watermark strictly later than every included row `updated_at`, sets `fence_until = generatedAt + 1 second`, holds the fence until that instant, and writes a versioned JSON snapshot atomically via a temporary file and rename.
+- Every Inventory stock mutation enters through `StockItemTransaction` and acquires a shared lock on the fence row. Mutations wait while `fence_until` is in the future, so events constructed before the export are included in the snapshot and events constructed after the export are strictly newer than `generatedAt`.
+- Orders owns snapshot import (`manager:orders:inventory-availability:import`). The import validates the JSON envelope, every row, each row `sourceOccurredAt < generatedAt`, and duplicate `productId` values before applying all rows in one `TransactionalSession` transaction through `InventoryAvailabilityRepository::apply()` with `generatedAt` as the projection watermark. It does not access Inventory tables or classes.
+- The fence removes the equal-second ambiguity between a snapshot and a live event: a snapshot can repair an event and a newer Inventory state that share the same second, while an old snapshot cannot overwrite a newer event. Initialization and reconciliation do not depend on permanent Outbox history and do not require stopping the live consumer.
+- Inventory stock writes pause for roughly one to two seconds per export. Run exports during low traffic. All Inventory stock write paths must continue to use `StockItemTransaction`.
+- OD-002 remains open. The fence orders snapshot state against live events; it does not order two distinct live events with the same `occurredAt`.
+
 **Related documents:**
 
+- `docs/architecture/orders-inventory-availability-projection.md`
 - `docs/tasks/004-inbox-idempotent-consumers-and-event-ordering.md`
 - `docs/tasks/005-orders-inventory-availability-projection.md`
 - `docs/project/requirements.md`
 
 **Resolution trigger:**
 
-Before implementing the first production-relevant cross-context projection.
+Decided by the approved Inventory reconciliation fence in Task005 Phase 3. Implementation remains subject to technical review before Task005 is marked `Verified`.
 
 ---
 

@@ -20,6 +20,7 @@ use Mockery;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Unit\Inventory\Application\Support\CollectingOutboxRecorder;
 use Tests\Unit\Inventory\Application\Support\ImmediateTransactionalSession;
+use Tests\Unit\Inventory\Application\Support\NoOpStockMutationGate;
 use Tests\Unit\Inventory\Domain\ObjectMother\ReservationIdMother;
 use Tests\Unit\Inventory\Domain\ObjectMother\StockItemMother;
 use Tests\Unit\Inventory\InventoryUnitTestCase;
@@ -140,7 +141,8 @@ final class ReleaseStockCommandHandlerTest extends InventoryUnitTestCase
 			$repository,
 			new StockItemTransaction(
 				new ImmediateTransactionalSession(),
-				new StockItemIntegrationEventRecorder($outbox, new StockItemIntegrationEventMapper())
+				new StockItemIntegrationEventRecorder($outbox, new StockItemIntegrationEventMapper()),
+				new NoOpStockMutationGate()
 			)
 		);
 	}

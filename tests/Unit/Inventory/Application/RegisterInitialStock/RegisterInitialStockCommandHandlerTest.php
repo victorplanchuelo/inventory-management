@@ -21,6 +21,7 @@ use PHPUnit\Framework\Attributes\Test;
 use RuntimeException;
 use Tests\Unit\Inventory\Application\Support\CollectingOutboxRecorder;
 use Tests\Unit\Inventory\Application\Support\ImmediateTransactionalSession;
+use Tests\Unit\Inventory\Application\Support\NoOpStockMutationGate;
 use Tests\Unit\Inventory\Domain\ObjectMother\ProductIdMother;
 use Tests\Unit\Inventory\Domain\ObjectMother\StockItemIdMother;
 use Tests\Unit\Inventory\Domain\ObjectMother\StockItemMother;
@@ -176,7 +177,8 @@ final class RegisterInitialStockCommandHandlerTest extends InventoryUnitTestCase
 			$repository,
 			new StockItemTransaction(
 				new ImmediateTransactionalSession(),
-				new StockItemIntegrationEventRecorder($outbox, new StockItemIntegrationEventMapper())
+				new StockItemIntegrationEventRecorder($outbox, new StockItemIntegrationEventMapper()),
+				new NoOpStockMutationGate()
 			),
 			$uuidGenerator
 		);

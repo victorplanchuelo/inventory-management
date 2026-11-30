@@ -24,6 +24,7 @@ use Manager\Inventory\Domain\ValueObject\Quantity;
 use Manager\Inventory\Domain\ValueObject\ReservationId;
 use Manager\Inventory\Domain\ValueObject\StockItemId;
 use Manager\Inventory\Infrastructure\Persistence\Mappers\StockItemPersistenceMapper;
+use Manager\Inventory\Infrastructure\Persistence\MySqlStockMutationGate;
 use Manager\Inventory\Infrastructure\Persistence\Repositories\MySqlStockItemRepository;
 use Manager\Shared\Application\Outbox\OutboxRecorder;
 use Manager\Shared\Infrastructure\Database\MySqlTransactionalSession;
@@ -428,7 +429,8 @@ final class StockReservationConcurrencyTest extends InventoryIntegrationTestCase
 			new StockItemIntegrationEventRecorder(
 				new MySqlOutboxRecorder($connection, new OutboxProducerValidator(['inventory'])),
 				new StockItemIntegrationEventMapper()
-			)
+			),
+			new MySqlStockMutationGate($connection)
 		);
 	}
 
@@ -436,7 +438,8 @@ final class StockReservationConcurrencyTest extends InventoryIntegrationTestCase
 	{
 		return new StockItemTransaction(
 			new MySqlTransactionalSession($this->connection),
-			new StockItemIntegrationEventRecorder($this->outboxRecorder, new StockItemIntegrationEventMapper())
+			new StockItemIntegrationEventRecorder($this->outboxRecorder, new StockItemIntegrationEventMapper()),
+			new MySqlStockMutationGate($this->connection)
 		);
 	}
 

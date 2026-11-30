@@ -1,6 +1,6 @@
 # Task 05 — Orders Inventory Availability Projection
 
-**Status:** In progress (Phase 2 pending review)
+**Status:** Implemented (pending review)
 
 **Scope:** Orders bounded context  
 **Phase:** Cross-Context Read Models
@@ -270,23 +270,23 @@ Order confirmation and authoritative reservation tests belong to a separate task
 
 ## 12. Acceptance Criteria
 
-- [ ] Orders owns the Inventory availability projection.
-- [ ] Inventory remains the authoritative owner of physical stock and reservations.
-- [ ] Projection data is maintained through Inventory integration events.
-- [ ] The event contracts and supported versions are explicit.
-- [ ] Projection updates are idempotent.
-- [ ] Inbox and projection updates are committed atomically within Orders.
-- [ ] Stale events cannot overwrite newer projection state where version guarantees exist.
-- [ ] Missing predecessor behavior is explicitly defined.
-- [ ] Orders exposes an API query backed by its local projection.
-- [ ] Orders does not query Inventory tables or repositories directly.
-- [ ] Missing projection data is handled explicitly.
-- [ ] Available quantity is derived consistently from projected quantities.
-- [ ] The API communicates the advisory and eventually consistent nature of availability.
-- [ ] Projection initialization and reconciliation are documented and tested.
-- [ ] Unit, integration and API tests cover the required behavior.
-- [ ] No order confirmation or authoritative reservation behavior is implemented in this task.
-- [ ] No generic projection engine or distributed transaction is introduced.
+- [x] Orders owns the Inventory availability projection.
+- [x] Inventory remains the authoritative owner of physical stock and reservations.
+- [x] Projection data is maintained through Inventory integration events.
+- [x] The event contracts and supported versions are explicit.
+- [x] Projection updates are idempotent.
+- [x] Inbox and projection updates are committed atomically within Orders.
+- [x] Stale events cannot overwrite newer projection state where version guarantees exist. (Inventory publishes no `aggregateVersion`; the strict `sourceOccurredAt` watermark handles live events. Snapshot reconciliation uses the Inventory mutation fence: `generatedAt` is strictly later than every included row watermark and strictly earlier than every post-export mutation, so an old snapshot cannot overwrite a newer event and an equal-second snapshot can repair a projection. OD-002 remains open for event-to-event ties.)
+- [x] Missing predecessor behavior is explicitly defined.
+- [x] Orders exposes an API query backed by its local projection.
+- [x] Orders does not query Inventory tables or repositories directly.
+- [x] Missing projection data is handled explicitly.
+- [x] Available quantity is derived consistently from projected quantities.
+- [x] The API communicates the advisory and eventually consistent nature of availability.
+- [x] Projection initialization and reconciliation are documented and tested.
+- [x] Unit, integration and API tests cover the required behavior.
+- [x] No order confirmation or authoritative reservation behavior is implemented in this task.
+- [x] No generic projection engine or distributed transaction is introduced.
 
 ## 13. Dependencies
 
@@ -318,3 +318,31 @@ Future work may introduce:
 - Controlled projection rebuild procedures.
 
 These improvements must preserve bounded-context ownership and must not turn the initial implementation into a generic CQRS framework.
+
+## 15. Delivery Record
+
+**Implementation status:** Implemented (pending review). Do not mark `Verified` without explicit technical review approval.
+
+**Delivered phases:**
+
+- Phase 1: Orders projection tables (`orders_inbox`, `orders_inventory_availability`), domain/application model, Inbox subscriber and advisory endpoint (`GET /orders/inventory-availability/{productId}`). Committed as `7ee84f9`.
+- Phase 2: Strict `sourceOccurredAt` watermark guard, stale-outcome logging, failure hardening and real MySQL concurrency tests. Committed as `9f9b7e5`.
+- Phase 3: Inventory reconciliation fence (`inventory_stock_mutation_fence`, `StockMutationGate`), consistent snapshot export (`manager:inventory:stock-snapshot:export`), Orders snapshot import (`manager:orders:inventory-availability:import`) using `generatedAt` as the projection watermark, initialization/reconciliation documentation and OD-004 resolution. Committed locally on 2026-11-30 with `feat(orders): initialize inventory projection from fenced snapshots`; pending explicit approval before `Verified`.
+
+**Verification evidence:**
+
+- `php artisan migrate:status --env=testing`: all 10 migrations `Ran`, including `inventory_stock_mutation_fence`.
+- `phpunit tests/Unit/Orders tests/Integration/Orders tests/Api/Orders`: 99 tests, 488 assertions, OK.
+- `phpunit tests/Integration/Inventory`: 73 tests, 512 assertions, OK.
+- Full `phpunit`: 785 tests, 3,038 assertions, OK.
+- ECS over all changed paths: OK.
+- PHPStan level 5: OK, no errors and `phpstan-baseline.neon` unchanged.
+- Bounded-context check: Orders production code references no Inventory tables, repositories, Eloquent models or namespaces.
+- Reconciliation tests: equal-second snapshot repair, old snapshot versus newer event, row watermark validation and concurrent import/event races pass.
+- Fence concurrency tests use independent MySQL connections and `performance_schema.data_locks`/`data_lock_waits` filtered by each worker's `CONNECTION_ID()`: an open writer holds the shared fence lock and the exporter waits, then includes its state; the exporter holds the exclusive fence lock and a writer waits, then emits an event strictly after `generatedAt`. Blocking is observed from the lock state, not inferred from sleeps or elapsed time.
+- Snapshot publication verifies that the temporary file contains the full encoded byte count before the atomic rename; a short write fails the command without publishing the output.
+
+**Open items:**
+
+- OD-002 remains `Open` (Inventory publishes no `aggregateVersion`; Orders enforces the strict `sourceOccurredAt` watermark and documents the event-to-event equal-second limitation). The reconciliation fence only orders snapshot state against live events.
+- OD-004 is `Decided` via the Inventory reconciliation fence and controlled snapshot export/import procedure in `docs/architecture/orders-inventory-availability-projection.md`.

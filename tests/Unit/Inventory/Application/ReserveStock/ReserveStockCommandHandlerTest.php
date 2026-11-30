@@ -22,6 +22,7 @@ use Mockery;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Unit\Inventory\Application\Support\CollectingOutboxRecorder;
 use Tests\Unit\Inventory\Application\Support\ImmediateTransactionalSession;
+use Tests\Unit\Inventory\Application\Support\NoOpStockMutationGate;
 use Tests\Unit\Inventory\Domain\ObjectMother\OrderIdMother;
 use Tests\Unit\Inventory\Domain\ObjectMother\ProductIdMother;
 use Tests\Unit\Inventory\Domain\ObjectMother\QuantityMother;
@@ -224,7 +225,8 @@ final class ReserveStockCommandHandlerTest extends InventoryUnitTestCase
 			$repository,
 			new StockItemTransaction(
 				new ImmediateTransactionalSession(),
-				new StockItemIntegrationEventRecorder($outbox, new StockItemIntegrationEventMapper())
+				new StockItemIntegrationEventRecorder($outbox, new StockItemIntegrationEventMapper()),
+				new NoOpStockMutationGate()
 			),
 			$uuidGenerator
 		);
