@@ -12,22 +12,21 @@ Each task describes a bounded piece of work derived from the project requirement
 | 002 | `002-shared-domain-event-compatibility-and-test-structure.md` | UUID aggregate identifiers, shared domain-event compatibility and test structure. | Verified |
 | 003 | `003-transactional-outbox-and-integration-infrastructure.md` | Transactional Outbox and reliable RabbitMQ publication. | Verified |
 | 004 | `004-inbox-idempotent-consumers-and-event-ordering.md` | Idempotent message consumption, Inbox and event ordering. | Verified |
-| 005 | `005-orders-inventory-availability-projection.md` | Orders-owned Inventory availability projection and advisory queries. | Implemented (pending review) |
+| 005 | `005-orders-inventory-availability-projection.md` | Orders-owned Inventory availability projection and advisory queries. | Verified |
 | 006 | `006-inventory-persistence-and-stock-reservation.md` | Inventory persistence and Stock Reservation. | Verified |
 
 The table describes the documents currently present. It is not a commitment to execute tasks in numerical order. Execution order must respect the actual dependencies and the implementation plan approved for each task.
 
 **Task 003 verification note:** `Verified` means that the automated checks and acceptance criteria were verified on 2026-11-11 and the technical review was approved on 2026-11-12. The implementation is committed as `c55984d` and pushed to `origin/feature/stockflow-foundation`.
 
-**Task 004 verification note:** `Verified` means that the automated checks and acceptance criteria were verified on 2026-11-18 and the technical review was approved on 2026-11-19. The implementation is committed as `93bb52c` on `feature/stockflow-foundation` and has not been pushed.
+**Task 004 verification note:** `Verified` means that the automated checks and acceptance criteria were verified on 2026-11-18 and the technical review was approved on 2026-11-19. The implementation is committed as `93bb52c` on `feature/stockflow-foundation`.
 
 **Task 006 verification note:** Task006 phases 1 to 4 are committed as `7f4e289`, `3f8d105`, `7f4cd1e` and `48fc444` on `feature/stockflow-foundation`. The technical review was approved and the task is `Verified`.
 
-**Task 005 implementation note:** Phase 1 is committed as `7ee84f9`. Phase 2 is committed as `9f9b7e5`. Phase 3 (Inventory mutation fence, snapshot export, Orders snapshot import, initialization/reconciliation documentation and OD-004 resolution) is implemented, verified locally and committed on 2026-11-30. It awaits explicit approval before being marked `Verified`.
+**Task 005 verification note:** Phase 1 is committed as `7ee84f9`. Phase 2 is committed as `9f9b7e5`. Phase 3 is committed as `42ffeb8`. The technical review was verified on 2026-12-01 and approved and the task is `Verified`.
 
-**Current implementation focus:** Task005 Phase 3 is committed locally and awaiting explicit `Verified` approval.
 
-Tasks 001, 002, 003, 004 and 006 are `Verified`. Only Task 003 and Task 005 Phase 1 have been pushed. Task 005 Phases 1, 2 and 3 are committed, Phase 3 awaits explicit `Verified` approval, and Task 005 remains `Implemented (pending review)`.
+Tasks 001, 002, 003, 004, 005 and 006 are `Verified`.
 
 Future capabilities must not be treated as current implementation scope merely because they appear in requirements, ADRs or proposed task documents.
 
