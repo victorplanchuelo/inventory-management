@@ -52,6 +52,7 @@ Start with `tasks/README.md` for the task index, dependencies and implementation
 | 04 | `tasks/004-inbox-idempotent-consumers-and-event-ordering.md` | Idempotent event consumption, Inbox persistence and aggregate-version handling. |
 | 05 | `tasks/005-orders-inventory-availability-projection.md` | Orders-owned Inventory availability projection and advisory API query. |
 | 06 | `tasks/006-inventory-persistence-and-stock-reservation.md` | Inventory persistence, transactional stock reservation and integration events. |
+| 07 | `tasks/007-orders-domain-and-application-foundation.md` | Orders aggregate, line consolidation, lifecycle, persistence and MVP use cases. |
 
 Task documents define scope, responsibilities, dependencies, expected behaviour and verification criteria before implementation begins.
 
@@ -94,7 +95,8 @@ docs/
 │   ├── 003-transactional-outbox-and-integration-infrastructure.md
 │   ├── 004-inbox-idempotent-consumers-and-event-ordering.md
 │   ├── 005-orders-inventory-availability-projection.md
-│   └── 006-inventory-persistence-and-stock-reservation.md
+│   ├── 006-inventory-persistence-and-stock-reservation.md
+│   └── 007-orders-domain-and-application-foundation.md
 └── ai/
     ├── working-agreements.md
     └── implementation-log.md
