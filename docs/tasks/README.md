@@ -26,7 +26,7 @@ The table describes the documents currently present. It is not a commitment to e
 
 **Task 005 verification note:** Phase 1 is committed as `7ee84f9`. Phase 2 is committed as `9f9b7e5`. Phase 3 is committed as `42ffeb8`. The technical review was verified on 2026-12-01 and approved and the task is `Verified`.
 
-**Task 007 planning note:** The Task007 specification and five-phase implementation plan were created on 2026-12-01. The task is `Proposed` and no implementation has started. Implementation requires explicit approval of the plan and of each phase.
+**Task 007 planning note:** The Task007 specification and four-phase implementation plan were created on 2026-12-02. The task is `Proposed` and no implementation has started. Implementation requires explicit approval of the plan and of each phase.
 
 Tasks 001, 002, 003, 004, 005 and 006 are `Verified`. Task 007 is `Proposed` and awaits explicit approval before implementation.
 

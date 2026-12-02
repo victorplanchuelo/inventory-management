@@ -34,6 +34,7 @@ The implementation must follow these principles:
 - No Payment, Catalog or product-descriptive model is introduced.
 - No order price, currency, discount, tax or variant is introduced.
 - No Order integration event or Outbox record is required in this MVP. Domain events remain internal.
+- Registering a domain event in the aggregate does not dispatch or persist it. Task007 only records domain events in memory; publication requires a separate future design.
 - The existing Shared contracts must be reused before creating alternatives.
 - No generic CQRS framework, Event Sourcing, Redis, microservice or frontend is introduced.
 
@@ -43,8 +44,8 @@ The implementation must follow these principles:
 
 - `Order` Aggregate Root and order-line representation.
 - `OrderId`, `ProductId`, `Quantity` and `OrderStatus` Value Objects.
-- Order creation in the `Pending` state.
-- Consolidation of duplicate `ProductId` lines by summing their quantities.
+- Order creation in the `Pending` state. Every order created through the MVP API remains `Pending`; `Confirmed` is only a domain state prepared for a future confirmation integration.
+- Consolidation of duplicate `ProductId` lines by summing their quantities, with an explicit maximum and overflow detection.
 - Explicit order state transitions and domain protection.
 - Creation, retrieval and cancellation application use cases.
 - Orders-owned MySQL persistence for orders and order lines.
@@ -90,7 +91,7 @@ Relevant architecture documents:
 - `docs/architecture/domain-model.md`: candidate Orders model and state rules.
 - `docs/architecture/open-decisions.md`: OD-001, OD-002, OD-005 and OD-006.
 - `docs/project/requirements.md`: FR-01, FR-03 and FR-04 plus the pending Orders lifecycle decisions.
-- `docs/project/acceptance-criteria.md`: AC-03, AC-04, AC-06, AC-26, AC-28, AC-29 and AC-30 apply to this task.
+- `docs/project/acceptance-criteria.md`: AC-03, AC-04, AC-06 (partially), AC-26, AC-28, AC-29 and AC-30 apply to this task.
 
 ### Dependency status
 
@@ -140,6 +141,7 @@ final class Order extends AggregateRoot
 Rules:
 
 - `create()` always produces a `Pending` order.
+- No application or API path in Task007 creates an order in any status other than `Pending`. `Confirmed` remains unreachable through the API.
 - `create()` rejects an empty line collection.
 - `create()` records `OrderCreatedDomainEvent`.
 - `confirm()` is allowed only from `Pending`.
@@ -192,11 +194,26 @@ final class OrderLines extends Collection
 }
 ```
 
+The quantity maximum is explicit:
+
+```php
+namespace Manager\Orders\Domain\ValueObject;
+
+final class Quantity extends IntValueObject
+{
+    public const int MAX = 1_000_000;
+}
+```
+
+`Quantity::MAX` is the single source of truth for the MVP maximum. The value is a business-safe ceiling well below `PHP_INT_MAX`, so consolidation cannot overflow. The persistence `CHECK` constraint must use the same literal value.
+
 Rules:
 
-- Every line quantity must be strictly positive.
+- Every line quantity must be strictly positive and must not exceed `Quantity::MAX`.
+- `Quantity` rejects values above `Quantity::MAX`, fixed at `1_000_000` for this MVP.
 - At least one line is required.
 - Duplicate `ProductId` lines are consolidated by summing their quantities.
+- Consolidation must detect overflow before it happens. When the accumulated quantity for a `ProductId` would exceed `Quantity::MAX`, the Domain throws `OrderQuantityExceedsMaximumException` and persists nothing.
 - The first occurrence of a `ProductId` determines the line position in the response.
 - Consolidation happens in the Domain, not in the controller or repository.
 - The database also enforces one line per `(order_id, product_id)` as a second line of defence.
@@ -249,7 +266,8 @@ Rules:
 - Events must not contain prices, currency, credentials or customer data.
 - Events must not expose Inventory state.
 - These are domain events, not integration-event contracts.
-- The MVP does not publish them through the Outbox and does not define Orders integration events.
+- Recording a domain event only adds it to the aggregate's in-memory event list. Task007 does not dispatch, persist or publish it.
+- The MVP does not publish them through the Outbox and does not define Orders integration events. Future integration-event publication requires its own design.
 
 ### 5.5. Domain exceptions
 
@@ -258,6 +276,7 @@ At minimum:
 - `OrderNotFoundException` — `order_not_found`.
 - `OrderMustHaveAtLeastOneLineException` — `order_must_have_at_least_one_line`.
 - `OrderQuantityMustBePositiveException` — `order_quantity_must_be_positive`.
+- `OrderQuantityExceedsMaximumException` — `order_quantity_exceeds_maximum`, including the offending quantity and the `Quantity::MAX` limit.
 - `InvalidOrderTransitionException` — `invalid_order_transition`, including current and target state.
 - `OrderAlreadyExistsException` — `order_already_exists`, for a duplicate identifier at persistence time.
 
@@ -288,9 +307,9 @@ final readonly class OrderCreator
 Behaviour:
 
 1. Generate an `OrderId` with the existing `UuidGenerator`.
-2. Build `OrderLines` from primitives. The Domain validates and consolidates.
-3. Create the `Order` in `Pending`.
-4. Persist the order and all its lines inside one `TransactionalSession` transaction.
+2. Build `OrderLines` from primitives. The Domain validates positivity, the `Quantity::MAX` limit, consolidation overflow, and consolidates duplicate lines.
+3. Create the `Order` in `Pending`. No input can request another status.
+4. Persist the new aggregate with `OrderRepository::add()` inside one `TransactionalSession` transaction using the default single attempt.
 5. Return an `OrderResponse` with the generated identifier, `pending` status and consolidated lines.
 
 The application service generates the identifier. The controller must not generate it and must not access the repository.
@@ -335,15 +354,17 @@ final readonly class OrderCanceller
 
 Behaviour:
 
-1. Open an Orders transaction with the existing bounded retry policy.
+1. Open an Orders transaction through `TransactionalSession::execute()` with the default `attempts = 1`.
 2. Load the order with a row lock.
 3. Return `OrderNotFoundException` when it does not exist.
 4. Reject `Confirmed` orders with `OrderCancellationRequiresReservationReleaseException`.
 5. Delegate `Pending -> Cancelled` to the aggregate.
-6. Persist the status change.
+6. Persist the status change with `OrderRepository::save()`.
 7. Return the updated `OrderResponse`.
 
-A second cancellation of a `Cancelled` order must fail with `InvalidOrderTransitionException`. It must not repeat any business effect.
+Task007 intentionally does not retry transactions automatically. `TransactionalSession::execute()` is invoked with its default single attempt. A retry policy would have to guarantee that the closure reloads the aggregate and that no business effect is repeated; that policy is not assumed or invented here. If a later task introduces retries, it must document the retryable failures and the reload semantics per use case.
+
+A second cancellation of a `Cancelled` order must fail with `InvalidOrderTransitionException`. It must not repeat any business effect. This is the explicit MVP policy required by AC-06. Because Task007 owns no reservations, it cannot exercise stock-release deduplication; that guarantee remains part of a future reservation-release task.
 
 The application exception is explicit and stable:
 
@@ -364,6 +385,8 @@ This is an application policy, not a domain rule. The domain still permits `Conf
 ### 6.4. Confirmation
 
 No `ConfirmOrder` application service and no confirmation endpoint are implemented in this task.
+
+All orders created through the Task007 API remain `Pending`. `Confirmed` is a domain state prepared for a future confirmation integration; no Task007 endpoint or application service can reach it. If a `Confirmed` order is loaded from persistence, the Application rejects its cancellation until reservation release exists.
 
 The domain `confirm()` method exists and is unit-tested so the lifecycle is complete and protected. It does not reserve stock.
 
@@ -425,7 +448,9 @@ Constraints and indexes:
 
 - Primary key `(order_id, product_id)`.
 - Foreign key `orders_order_lines_order_id_foreign` with `CASCADE ON DELETE`.
-- `CHECK (quantity > 0)`.
+- `CHECK (quantity >= 1 AND quantity <= 1000000)`.
+
+The literal `1000000` must match `Manager\Orders\Domain\ValueObject\Quantity::MAX`. A database write above that limit must fail even if Domain validation is bypassed.
 
 Rules:
 
@@ -446,6 +471,8 @@ interface OrderRepository
 
     public function searchForUpdate(OrderId $id): ?Order;
 
+    public function add(Order $order): void;
+
     public function save(Order $order): void;
 }
 ```
@@ -454,9 +481,11 @@ Rules:
 
 - `search()` returns the complete aggregate with its lines.
 - `searchForUpdate()` requires an active transaction and locks the order row. It throws `LogicException` before issuing any query when no transaction is active.
-- `save()` inserts the order and all lines for a new aggregate.
-- For an existing aggregate, `save()` updates the status and `updated_at`. It does not update lines in the MVP.
-- Duplicate order identifiers map to `OrderAlreadyExistsException`.
+- `add()` inserts a new aggregate and all its lines. It must not update an existing order.
+- A duplicate order identifier in `add()` maps to `OrderAlreadyExistsException`.
+- `save()` updates an existing aggregate's status and `updated_at`. It does not insert, and it does not update lines in the MVP.
+- `save()` on a missing order maps to `OrderNotFoundException`.
+- Application code chooses `add()` for creation and `save()` for cancellation. There is no insert-or-update ambiguity.
 - The adapter must not expose Eloquent models, query builders or SQL to Application or Domain.
 - The adapter must use the same default connection as `TransactionalSession`.
 - The repository must not access Inventory tables or models.
@@ -488,7 +517,7 @@ Validation:
 
 - `lines` is required, an array and contains at least one element.
 - `lines.*.productId` is required and a valid UUID.
-- `lines.*.quantity` is required, an integer and at least `1`.
+- `lines.*.quantity` is required, an integer, at least `1`, and at most `1000000` (`Quantity::MAX`).
 - Duplicate `productId` values are allowed and consolidated.
 - `status` and `id` are prohibited in the request.
 
@@ -531,7 +560,7 @@ Content-Type: application/json
 }
 ```
 
-A missing order returns the documented 404 problem response. A malformed identifier that does not satisfy the route UUID constraint also returns 404.
+A missing order returns the documented 404 problem response. A malformed identifier that does not satisfy the route UUID constraint also returns `404 application/problem+json`, not an HTML response from the routing layer.
 
 ### 8.3. `POST /orders/{orderId}/cancel`
 
@@ -552,7 +581,7 @@ Content-Type: application/json
 }
 ```
 
-A missing order returns 404. A `Cancelled` order returns 409 with `invalid_order_transition`. A `Confirmed` order returns 409 with `order_cancellation_requires_reservation_release`.
+A missing order returns 404. A malformed identifier returns `404 application/problem+json`, not an HTML routing response. A `Cancelled` order returns 409 with `invalid_order_transition`. A `Confirmed` order returns 409 with `order_cancellation_requires_reservation_release`.
 
 ### 8.4. Error contract
 
@@ -578,6 +607,7 @@ Documented problems:
 | 409 | `invalid-order-transition` | `invalid_order_transition` | The requested transition is not permitted, including cancelling an already-cancelled order. |
 | 409 | `order-cancellation-requires-reservation-release` | `order_cancellation_requires_reservation_release` | The order is `Confirmed` and reservation release is not implemented. |
 | 422 | `order-validation-failed` | `order_validation_failed` | The request body is invalid. |
+| 422 | `order-quantity-exceeds-maximum` | `order_quantity_exceeds_maximum` | A line quantity or a consolidated quantity exceeds `Quantity::MAX`. |
 
 Order-specific errors include `orderId` when an order identifier is available. Validation errors include an `errors` object with field-level messages.
 
@@ -603,6 +633,7 @@ src/Orders/
 │   │   ├── OrderAlreadyExistsException.php
 │   │   ├── OrderMustHaveAtLeastOneLineException.php
 │   │   ├── OrderNotFoundException.php
+│   │   ├── OrderQuantityExceedsMaximumException.php
 │   │   └── OrderQuantityMustBePositiveException.php
 │   └── ValueObject/
 │       ├── OrderId.php
@@ -660,7 +691,6 @@ Existing components to reuse:
 - `Manager\Shared\Domain\ValueObject\Uuid`.
 - `Manager\Shared\Domain\UuidGenerator`.
 - `Manager\Shared\Application\Transaction\TransactionalSession`.
-- `Manager\Shared\Infrastructure\Outbox\OutboxConnectionFactory`.
 - `Manager\Shared\ApiBaseController`.
 - `Manager\Shared\Domain\Bus\Query\QueryBus`.
 
@@ -675,7 +705,9 @@ Test:
 - Order creation starts in `Pending`.
 - Empty order is rejected.
 - Zero and negative line quantities are rejected.
+- Quantities above `Quantity::MAX` are rejected.
 - Duplicate `ProductId` lines are consolidated by summing quantities.
+- Consolidation that would exceed `Quantity::MAX` throws `OrderQuantityExceedsMaximumException` and does not silently overflow.
 - First-occurrence order is preserved.
 - Every permitted transition succeeds.
 - Every forbidden transition fails and leaves the state unchanged.
@@ -692,15 +724,15 @@ Use test doubles for repositories, transactions and UUID generation.
 
 Test:
 
-- `OrderCreator` generates the identifier, creates a `Pending` order and persists it inside a transaction.
+- `OrderCreator` generates the identifier, creates a `Pending` order and calls `add()` inside a transaction.
 - `OrderCreator` returns a response with the consolidated lines.
 - `OrderCreator` does not persist when the Domain rejects the input.
 - `GetOrderQueryHandler` returns a response for an existing order and `null` otherwise.
-- `OrderCanceller` cancels a `Pending` order.
+- `OrderCanceller` cancels a `Pending` order and persists it with `save()`.
 - `OrderCanceller` rejects a `Confirmed` order with `OrderCancellationRequiresReservationReleaseException` and does not save.
 - `OrderCanceller` rejects a `Cancelled` order with `InvalidOrderTransitionException` and does not save.
 - `OrderCanceller` returns `OrderNotFoundException` for an unknown order.
-- The cancellation transaction is retried through the configured policy.
+- Transaction failures propagate with the default single attempt; the MVP does not retry automatically or repeat a cancellation effect.
 
 ### 10.3. Infrastructure integration tests
 
@@ -710,10 +742,13 @@ Test:
 
 - Migrations create `orders` and `orders_order_lines`.
 - The status check rejects unsupported values.
-- The quantity check rejects zero and negative quantities.
+- The quantity check rejects zero, negative quantities and quantities above `1000000`.
 - The composite key rejects duplicate product lines.
 - The foreign key preserves referential integrity.
 - Repository round-trip preserves identifiers, status and lines.
+- `add()` inserts a new aggregate and rejects a duplicate order identifier.
+- `save()` updates an existing status without inserting a new order or modifying lines.
+- `save()` on a missing order fails with `OrderNotFoundException`.
 - Creation rolls back the order when a line cannot be persisted.
 - Status updates persist without modifying lines.
 - UTC timestamps are stored and read correctly.
@@ -726,10 +761,12 @@ Test:
 
 - `POST /orders` returns 201, `Location` and the consolidated representation.
 - Duplicate product lines are consolidated in the response.
-- Empty `lines`, missing fields, invalid UUIDs and non-positive quantities return 422 `application/problem+json`.
+- Empty `lines`, missing fields, invalid UUIDs, non-positive quantities and quantities above `1000000` return 422 `application/problem+json`.
+- Duplicate lines whose consolidated sum exceeds `1000000` return 422 `order_quantity_exceeds_maximum`.
 - `GET /orders/{orderId}` returns 200 with the persisted order.
 - `GET /orders/{orderId}` returns 404 problem for an unknown order.
-- `GET /orders/not-a-uuid` returns 404.
+- `GET /orders/not-a-uuid` returns `404 application/problem+json` with a problem body, not HTML.
+- `POST /orders/not-a-uuid/cancel` returns `404 application/problem+json` with a problem body, not HTML.
 - `POST /orders/{orderId}/cancel` cancels a `Pending` order and returns 200.
 - Repeated cancellation returns 409 `invalid_order_transition` and does not change the order again.
 - Cancelling a `Confirmed` order returns 409 `order_cancellation_requires_reservation_release`.
@@ -740,27 +777,33 @@ Test:
 ## 11. Acceptance Criteria
 
 - [ ] `Order` is an Aggregate Root that protects its status and line invariants.
-- [ ] Orders are created in `Pending`.
+- [ ] Orders are created in `Pending`, and no Task007 API path can create another status.
 - [ ] Order creation does not depend on the Inventory availability projection.
 - [ ] An order without lines is rejected by the Domain and by the API.
 - [ ] Zero and negative line quantities are rejected.
+- [ ] Quantities above `Quantity::MAX` (`1000000`) are rejected by the Domain, the API and the persistence constraint.
 - [ ] Duplicate `ProductId` lines are consolidated by summing quantities.
+- [ ] Consolidation overflow throws `OrderQuantityExceedsMaximumException` without wrapping or silently truncating.
+- [ ] Consolidation overflow returns the documented 422 `order_quantity_exceeds_maximum` problem.
 - [ ] The first occurrence determines the consolidated line position.
 - [ ] `Pending -> Confirmed`, `Pending -> Cancelled` and `Confirmed -> Cancelled` are permitted by the Domain.
 - [ ] `Cancelled -> *`, `Confirmed -> Pending` and `Confirmed -> Confirmed` are rejected.
 - [ ] No Application or Infrastructure code sets the status directly.
 - [ ] `Cancelled` is terminal.
-- [ ] The domain records `OrderCreated`, `OrderConfirmed` and `OrderCancelled` domain events.
+- [ ] The domain records `OrderCreated`, `OrderConfirmed` and `OrderCancelled` domain events. Registering them neither dispatches nor persists them.
 - [ ] Domain events are not published as integration events and no Orders Outbox record is introduced.
+- [ ] `OrderRepository` has explicit `add()` for inserts and `save()` for updates; creation uses `add()` and cancellation uses `save()`.
 - [ ] Orders owns `orders` and `orders_order_lines`, their migrations and repository adapter.
 - [ ] `orders_order_lines` has referential integrity and one line per `(order_id, product_id)`.
 - [ ] No price, currency, discount, tax, variant, customer or product-description column exists.
 - [ ] `POST /orders` returns 201 with the generated identifier, `pending` status and consolidated lines.
 - [ ] `GET /orders/{orderId}` returns 200 or the documented 404 problem.
+- [ ] Malformed order identifiers return `404 application/problem+json`, never an HTML routing response.
 - [ ] `POST /orders/{orderId}/cancel` cancels `Pending` orders and returns 200.
 - [ ] Cancelling a `Confirmed` order is rejected by the Application with an explicit business error.
 - [ ] Repeated cancellation returns 409 and does not duplicate any business effect.
 - [ ] Concurrent cancellation is row-locked and produces one effective transition.
+- [ ] `OrderCreator` and `OrderCanceller` use `TransactionalSession` with a single attempt and do not reuse Inventory retry mechanisms.
 - [ ] Business and HTTP errors use the documented `application/problem+json` structures.
 - [ ] The API does not query Inventory tables, Eloquent models, repositories or domain classes.
 - [ ] No confirmation use case, reservation, Payment module or Orders/Inventory coordination is implemented.
@@ -775,11 +818,14 @@ Covered by Task007:
 
 - AC-03 — Empty order.
 - AC-04 — Invalid quantity.
-- AC-06 — Repeated cancellation policy: the MVP explicitly rejects a second cancellation and never duplicates a release.
 - AC-26 — Product references use `ProductId` without a Catalog aggregate.
 - AC-28 — Independent domain tests.
 - AC-29 — Documented HTTP contract and validation.
 - AC-30 — Automated quality checks.
+
+Partially covered by Task007:
+
+- AC-06 — Repeated cancellation. The criterion asks for an explicit domain policy and no duplicated stock release. Task007 defines and tests the explicit policy (a second cancellation returns 409 `invalid_order_transition` and produces no second business effect), but it owns no reservations, so it cannot demonstrate or guarantee stock-release deduplication. That half of AC-06 belongs to the future reservation-release task.
 
 Not covered by Task007; they belong to a later confirmation/reservation task:
 
@@ -826,7 +872,9 @@ Orders treats `ProductId` as an opaque UUID. It does not validate product existe
 - No line modification; corrections require cancel-and-recreate.
 - `Confirmed` orders cannot be created through the API. If a confirmed order is later loaded from persistence, cancellation is blocked by the Application until reservation release exists.
 - The composite line key and Eloquent `hasMany` relation must be validated before implementation. If Eloquent cannot represent the relation cleanly, the adapter must use the query builder without changing the Domain contract.
-- Domain events are recorded but not published. A future task must define Orders integration events, Outbox recording and consumers.
+- Domain events are registered in memory but are not dispatched, persisted or published. A future task must define Orders integration events, Outbox recording and consumers.
+- Transaction retries are intentionally omitted (`attempts = 1`). Deadlock or transient-failure retry policy is not part of the MVP and must not be assumed from another context.
+- `Quantity::MAX` is an MVP policy limit. Changing it requires updating the Domain constant, the SQL `CHECK` literal, API validation and tests together.
 - Concurrent cancellation tests require real MySQL connections and the existing concurrency-test conventions.
 
 ## 13. Out of Scope and Future Work (2.0)
@@ -856,6 +904,15 @@ These capabilities require explicit architectural decisions and must not be adde
 **Implementation status:** Proposed. No phase has been implemented.
 
 **Delivered phases:** None.
+
+**Approved delivery phases:** The implementation plan defines four vertical phases and remains the execution source:
+
+1. Create order end-to-end.
+2. Retrieve order by identifier.
+3. Cancel order, guard confirmed orders and prove concurrency.
+4. Documentation and delivery closure.
+
+**Implementation plan:** `.agents/plans/2026_12_02-orders-domain-and-application-foundation/2026_12_02-orders-domain-and-application-foundation-plan.md`.
 
 **Verification evidence:** Not applicable until implementation starts.
 
