@@ -922,7 +922,7 @@ These capabilities require explicit architectural decisions and must not be adde
 1. Create order end-to-end — commit `1b644dc`.
 2. Retrieve order by identifier — commit `a905639`.
 3. Cancel order, guard confirmed orders and prove concurrency — commit `855f667`.
-4. Documentation and delivery closure — delivered as part of this record.
+4. Documentation and delivery closure — commit `70277ad`.
 
 **Implementation plan:** `.agents/plans/2026_12_02-orders-domain-and-application-foundation/2026_12_02-orders-domain-and-application-foundation-plan.md`.
 
@@ -946,4 +946,4 @@ These capabilities require explicit architectural decisions and must not be adde
 - Order confirmation, Inventory reservation and reservation release are not implemented.
 - No Orders integration event, Outbox record or consumer is introduced.
 
-**Review status:** Task007 remains `Implemented (pending review)` until explicit technical review approval. No push or pull request has been created.
+**Review status:** Task007 remains `Implemented (pending review)` until explicit technical review approval. No pull request has been created.

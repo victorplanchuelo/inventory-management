@@ -26,7 +26,7 @@ The table describes the documents currently present. It is not a commitment to e
 
 **Task 005 verification note:** Phase 1 is committed as `7ee84f9`. Phase 2 is committed as `9f9b7e5`. Phase 3 is committed as `42ffeb8`. The technical review was verified on 2026-12-01 and approved and the task is `Verified`.
 
-**Task 007 delivery note:** Task007 followed the approved four-phase plan: create order (`1b644dc`), retrieve order (`a905639`), cancel order with a row-locked transition (`855f667`) and documentation closure. Verification on 2026-12-10: Orders suite 180 tests / 817 assertions, full suite 866 tests, all passing, PHPStan and ECS clean. The task is `Implemented (pending review)` and awaits explicit technical review approval.
+**Task 007 delivery note:** Task007 followed the approved four-phase plan: create order (`1b644dc`), retrieve order (`a905639`), cancel order with a row-locked transition (`855f667`) and documentation closure (`70277ad`). Verification on 2026-12-10: Orders suite 180 tests / 817 assertions, full suite 866 tests, all passing, PHPStan and ECS clean. The task is `Implemented (pending review)` and awaits explicit technical review approval.
 
 Tasks 001, 002, 003, 004, 005 and 006 are `Verified`. Task 007 is `Implemented (pending review)`.
 
