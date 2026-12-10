@@ -9,7 +9,9 @@ use DateTimeZone;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
+use LogicException;
 use Manager\Orders\Domain\Exception\OrderAlreadyExistsException;
+use Manager\Orders\Domain\Exception\OrderNotFoundException;
 use Manager\Orders\Domain\Order;
 use Manager\Orders\Domain\OrderRepository;
 use Manager\Orders\Domain\ValueObject\OrderId;
@@ -34,6 +36,44 @@ final readonly class MySqlOrderRepository implements OrderRepository
 		return $model instanceof OrderEloquentModel ? $this->mapper->toDomain($model) : null;
 	}
 
+	public function searchForUpdate(OrderId $id): ?Order
+	{
+		$this->ensureTransactionIsActive();
+
+		$model = $this->orders()
+			->with('lines')
+			->whereKey($id->value())
+			->lockForUpdate()
+			->first();
+
+		return $model instanceof OrderEloquentModel ? $this->mapper->toDomain($model) : null;
+	}
+
+	public function save(Order $order): void
+	{
+		/** @var string|null $currentStatus */
+		$currentStatus = $this->orders()
+			->whereKey($order->id()->value())
+			->value('status');
+
+		if ($currentStatus === null) {
+			throw new OrderNotFoundException($order->id());
+		}
+
+		// An unchanged status is not an effective update, so there is nothing to
+		// persist. Checking the row explicitly avoids inferring absence from
+		// MySQL's affected-rows count, which is zero for identical values too.
+		if ($currentStatus === $order->status()->value) {
+			return;
+		}
+
+		$now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+
+		$this->orders()
+			->whereKey($order->id()->value())
+			->update($this->mapper->statusRow($order, $now));
+	}
+
 	public function add(Order $order): void
 	{
 		$now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
@@ -52,6 +92,13 @@ final readonly class MySqlOrderRepository implements OrderRepository
 
 		if ($lineRows !== []) {
 			$this->lines()->insert($lineRows);
+		}
+	}
+
+	private function ensureTransactionIsActive(): void
+	{
+		if ($this->connection->transactionLevel() === 0) {
+			throw new LogicException('Order exclusive reads require an active transaction.');
 		}
 	}
 

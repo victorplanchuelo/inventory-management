@@ -10,6 +10,7 @@ use Illuminate\Support\ServiceProvider;
 use Manager\Orders\Application\InventoryAvailability\Get\GetInventoryAvailabilityQueryHandler;
 use Manager\Orders\Application\InventoryAvailability\Import\ImportInventoryAvailabilitySnapshot;
 use Manager\Orders\Application\InventoryAvailability\Import\InventoryAvailabilitySnapshotParser;
+use Manager\Orders\Application\Order\Cancel\OrderCanceller;
 use Manager\Orders\Application\Order\Create\OrderCreator;
 use Manager\Orders\Application\Order\Get\GetOrderQueryHandler;
 use Manager\Orders\Domain\InventoryAvailability\InventoryAvailabilityRepository;
@@ -68,6 +69,14 @@ final class OrdersServiceProvider extends ServiceProvider
 				$app->make(OrderRepository::class),
 				$app->make(TransactionalSession::class),
 				$app->make(UuidGenerator::class)
+			)
+		);
+
+		$this->app->bind(
+			OrderCanceller::class,
+			static fn (Application $app): OrderCanceller => new OrderCanceller(
+				$app->make(OrderRepository::class),
+				$app->make(TransactionalSession::class)
 			)
 		);
 	}

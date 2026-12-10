@@ -33,6 +33,17 @@ final readonly class OrderPersistenceMapper
 	}
 
 	/**
+	 * @return array{status: string, updated_at: string}
+	 */
+	public function statusRow(Order $order, DateTimeImmutable $now): array
+	{
+		return [
+			'status' => $order->status()->value,
+			'updated_at' => $this->utcDateTime($now),
+		];
+	}
+
+	/**
 	 * @return array{id: string, status: string, created_at: string, updated_at: string}
 	 */
 	public function orderRow(Order $order, DateTimeImmutable $now): array

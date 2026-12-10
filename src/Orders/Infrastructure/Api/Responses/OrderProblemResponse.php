@@ -49,6 +49,30 @@ final class OrderProblemResponse
 		);
 	}
 
+	public static function invalidOrderTransition(?string $orderId = null): JsonResponse
+	{
+		return self::problem(
+			409,
+			'invalid-order-transition',
+			'Invalid order transition',
+			'The order cannot transition to the requested status.',
+			'invalid_order_transition',
+			$orderId === null ? [] : ['orderId' => $orderId]
+		);
+	}
+
+	public static function cancellationRequiresReservationRelease(?string $orderId = null): JsonResponse
+	{
+		return self::problem(
+			409,
+			'order-cancellation-requires-reservation-release',
+			'Order cancellation requires reservation release',
+			'The confirmed order requires the release of its Inventory reservation before it can be cancelled.',
+			'order_cancellation_requires_reservation_release',
+			$orderId === null ? [] : ['orderId' => $orderId]
+		);
+	}
+
 	/**
 	 * @param array<string, mixed> $extra
 	 */

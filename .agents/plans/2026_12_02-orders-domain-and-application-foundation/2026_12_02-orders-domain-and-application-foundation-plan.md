@@ -282,6 +282,7 @@ Deliver `POST /orders/{orderId}/cancel` as a complete vertical slice: Domain sta
 - `Manager\Orders\Domain\Event\OrderConfirmedDomainEvent` with `orderId`.
 - `Manager\Orders\Domain\Event\OrderCancelledDomainEvent` with `orderId`.
 - `Manager\Orders\Domain\Exception\InvalidOrderTransitionException`.
+- `Manager\Orders\Domain\Exception\OrderNotFoundException`.
 - `Manager\Orders\Domain\OrderRepository::searchForUpdate(OrderId $id): ?Order`.
 - `Manager\Orders\Domain\OrderRepository::save(Order $order): void`.
 
@@ -293,9 +294,9 @@ Deliver `POST /orders/{orderId}/cancel` as a complete vertical slice: Domain sta
 **Created - HTTP**
 
 - `Manager\Orders\Infrastructure\Api\Controllers\CancelOrderController`.
-- `POST /orders/{orderId}/cancel` route with a UUID constraint.
+- `POST /orders/{orderId}/cancel` route.
 - `409 invalid_order_transition` and `409 order_cancellation_requires_reservation_release` problems.
-- Orders-specific fallback for malformed identifiers on cancellation returning `404 application/problem+json`.
+- Controller-level identifier validation returning `404 application/problem+json` for malformed identifiers on cancellation.
 
 **Created - Tests**
 
@@ -320,7 +321,7 @@ Deliver `POST /orders/{orderId}/cancel` as a complete vertical slice: Domain sta
 - `Manager\Orders\Infrastructure\Persistence\Mappers\OrderPersistenceMapper`: support status persistence.
 - `Manager\Orders\Infrastructure\Api\Responses\OrderProblemResponse`: add the two 409 problems.
 - `app/Providers/OrdersServiceProvider.php`: bind `OrderCanceller`.
-- `routes/orders.php`: add `POST /orders/{orderId}/cancel` and the malformed-identifier fallback.
+- `routes/orders.php`: add `POST /orders/{orderId}/cancel`.
 
 #### To-do actions
 
@@ -329,16 +330,17 @@ Deliver `POST /orders/{orderId}/cancel` as a complete vertical slice: Domain sta
 - [ ] Reject every invalid transition with `InvalidOrderTransitionException` and leave the previous state unchanged.
 - [ ] Implement `OrderRepository::searchForUpdate()` and `save()`, plus the MySQL adapter.
 - [ ] Make `searchForUpdate()` throw `LogicException` before any query when no transaction is active.
-- [ ] Make `save()` update only status and `updated_at`, never insert and never modify lines; map a missing order to `OrderNotFoundException`.
+- [ ] Make `save()` update only status and `updated_at`, never insert and never modify lines; check existence explicitly, treat an unchanged status as a no-op and map a missing order to `OrderNotFoundException`.
 - [ ] Implement `OrderCanceller::cancel()` with `TransactionalSession::execute()` and exactly one attempt.
 - [ ] Load the order with `searchForUpdate()`, delegate `Pending -> Cancelled` to the aggregate and persist with `save()`.
 - [ ] Reject `Confirmed` orders with `OrderCancellationRequiresReservationReleaseException` before saving.
 - [ ] Map a second cancellation of a `Cancelled` order to `InvalidOrderTransitionException` with no second business effect.
 - [ ] Implement `CancelOrderController` and the 404/409 problem responses.
-- [ ] Register `POST /orders/{orderId}/cancel` with a UUID constraint and an Orders fallback for malformed identifiers.
+- [ ] Register `POST /orders/{orderId}/cancel`.
+- [ ] Validate the `{orderId}` value in the controller and return `404 application/problem+json` for malformed identifiers.
 - [ ] Bind `OrderCanceller` in `OrdersServiceProvider`.
 - [ ] Add the unit, integration, concurrency and API tests listed above.
-- [ ] Use real MySQL connections and independent connections for the concurrency test. Do not use artificial sleeps.
+- [ ] Use real MySQL connections and independent connections for the concurrency test. Hold the row from a third connection and observe both workers waiting on its lock before releasing it. Do not use artificial sleeps as synchronization.
 - [ ] Do not implement reservation release, confirmation endpoint, automatic retries or Orders/Inventory coordination.
 
 #### Verification

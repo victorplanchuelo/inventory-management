@@ -7,11 +7,14 @@ namespace Tests\Integration\Orders\Infrastructure\Persistence;
 use DateTimeImmutable;
 use DateTimeZone;
 use Illuminate\Database\QueryException;
+use LogicException;
 use Manager\Orders\Domain\Exception\OrderAlreadyExistsException;
+use Manager\Orders\Domain\Exception\OrderNotFoundException;
 use Manager\Orders\Domain\Order;
 use Manager\Orders\Domain\OrderLines;
 use Manager\Orders\Domain\OrderRepository;
 use Manager\Orders\Domain\ValueObject\OrderId;
+use Manager\Orders\Domain\ValueObject\OrderStatus;
 use Manager\Orders\Infrastructure\Persistence\Eloquent\Models\OrderEloquentModel;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Integration\Orders\OrdersIntegrationTestCase;
@@ -146,6 +149,111 @@ final class MySqlOrderRepositoryTest extends OrdersIntegrationTestCase
 	public function it_should_return_null_when_searching_an_unknown_order(): void
 	{
 		self::assertNull($this->repository->search(new OrderId(UuidMother::create())));
+	}
+
+	#[Test]
+	public function it_should_read_an_order_for_update_inside_a_transaction(): void
+	{
+		$orderId = UuidMother::create();
+		$productId = UuidMother::create();
+		$this->repository->add($this->order($orderId, [
+			['productId' => $productId, 'quantity' => 2],
+		]));
+
+		$order = $this->connection->transaction(
+			fn (): ?Order => $this->repository->searchForUpdate(new OrderId($orderId))
+		);
+
+		self::assertNotNull($order);
+		self::assertSame(OrderStatus::Pending, $order->status());
+		self::assertSame([['productId' => $productId, 'quantity' => 2]], $order->lines()->toPrimitives());
+	}
+
+	#[Test]
+	public function it_should_require_an_active_transaction_for_exclusive_reads(): void
+	{
+		$this->expectException(LogicException::class);
+
+		$this->repository->searchForUpdate(new OrderId(UuidMother::create()));
+	}
+
+	#[Test]
+	public function it_should_update_only_the_status_when_saving_an_order(): void
+	{
+		$orderId = UuidMother::create();
+		$firstProductId = UuidMother::create();
+		$secondProductId = UuidMother::create();
+		$this->repository->add($this->order($orderId, [
+			['productId' => $firstProductId, 'quantity' => 2],
+			['productId' => $secondProductId, 'quantity' => 3],
+		]));
+		$order = $this->repository->search(new OrderId($orderId));
+		self::assertNotNull($order);
+		$orderRowBefore = $this->connection->table('orders')->where('id', $orderId)->first();
+		$lineRowsBefore = $this->connection->table('orders_order_lines')
+			->where('order_id', $orderId)
+			->orderBy('position')
+			->get()
+			->all();
+
+		$order->confirm();
+		$this->repository->save($order);
+
+		$orderRowAfter = $this->connection->table('orders')->where('id', $orderId)->first();
+		$lineRowsAfter = $this->connection->table('orders_order_lines')
+			->where('order_id', $orderId)
+			->orderBy('position')
+			->get()
+			->all();
+
+		self::assertNotNull($orderRowBefore);
+		self::assertNotNull($orderRowAfter);
+		self::assertSame('confirmed', $orderRowAfter->status);
+		self::assertSame($orderRowBefore->created_at, $orderRowAfter->created_at);
+		self::assertGreaterThanOrEqual($orderRowBefore->updated_at, $orderRowAfter->updated_at);
+		self::assertEquals($lineRowsBefore, $lineRowsAfter);
+	}
+
+	#[Test]
+	public function it_should_save_an_existing_order_without_effective_changes(): void
+	{
+		$orderId = UuidMother::create();
+		$productId = UuidMother::create();
+		$this->repository->add($this->order($orderId, [
+			['productId' => $productId, 'quantity' => 1],
+		]));
+		$order = $this->repository->search(new OrderId($orderId));
+		self::assertNotNull($order);
+		$orderRowBefore = $this->connection->table('orders')->where('id', $orderId)->first();
+		self::assertNotNull($orderRowBefore);
+
+		$this->repository->save($order);
+
+		$orderRowAfter = $this->connection->table('orders')->where('id', $orderId)->first();
+		self::assertNotNull($orderRowAfter);
+		self::assertSame('pending', $orderRowAfter->status);
+		self::assertSame($orderRowBefore->updated_at, $orderRowAfter->updated_at);
+		$this->assertDatabaseHas('orders_order_lines', [
+			'order_id' => $orderId,
+			'product_id' => $productId,
+			'quantity' => 1,
+		]);
+	}
+
+	#[Test]
+	public function it_should_reject_saving_a_missing_order(): void
+	{
+		$order = Order::reconstitute(
+			new OrderId(UuidMother::create()),
+			OrderLines::fromPrimitives([
+				['productId' => UuidMother::create(), 'quantity' => 1],
+			]),
+			OrderStatus::Cancelled
+		);
+
+		$this->expectException(OrderNotFoundException::class);
+
+		$this->repository->save($order);
 	}
 
 	#[Test]
