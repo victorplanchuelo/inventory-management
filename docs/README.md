@@ -18,6 +18,7 @@ System structure, domain model and architectural conventions:
 
 - `architecture/architecture.md`: overall architecture and bounded-context relationships.
 - `architecture/domain-model.md`: domain concepts, aggregates, responsibilities and invariants.
+- `architecture/orders-domain-and-lifecycle.md`: implemented Orders aggregate, line rules, lifecycle, persistence and HTTP contract.
 - `architecture/architectural-reference.md`: implementation conventions and architectural patterns.
 - `architecture/outbox-operations.md`: operational runbook for the Transactional Outbox, publisher supervision, monitoring, retries, retention and purge.
 - `architecture/inbox-operations.md`: operational runbook for per-context Inboxes, idempotent consumers, ordering policies, failure routing, observability, retention and purge.
@@ -77,6 +78,7 @@ docs/
 ├── architecture/
 │   ├── architecture.md
 │   ├── domain-model.md
+│   ├── orders-domain-and-lifecycle.md
 │   ├── architectural-reference.md
 │   ├── outbox-operations.md
 │   ├── inbox-operations.md

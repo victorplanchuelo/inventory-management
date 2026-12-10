@@ -1,6 +1,6 @@
 # Task 007 — Orders Domain and Application Foundation
 
-**Status:** Proposed
+**Status:** Implemented (pending review)
 
 **Bounded Context:** Orders
 
@@ -915,26 +915,35 @@ These capabilities require explicit architectural decisions and must not be adde
 
 ## 14. Delivery Record
 
-**Implementation status:** Proposed. No phase has been implemented.
+**Implementation status:** Implemented (pending review). Phases 1 to 4 are complete; technical review is pending.
 
-**Delivered phases:** None.
+**Delivered phases:**
 
-**Approved delivery phases:** The implementation plan defines four vertical phases and remains the execution source:
-
-1. Create order end-to-end.
-2. Retrieve order by identifier.
-3. Cancel order, guard confirmed orders and prove concurrency.
-4. Documentation and delivery closure.
+1. Create order end-to-end — commit `1b644dc`.
+2. Retrieve order by identifier — commit `a905639`.
+3. Cancel order, guard confirmed orders and prove concurrency — commit `855f667`.
+4. Documentation and delivery closure — delivered as part of this record.
 
 **Implementation plan:** `.agents/plans/2026_12_02-orders-domain-and-application-foundation/2026_12_02-orders-domain-and-application-foundation-plan.md`.
 
-**Verification evidence:** Not applicable until implementation starts.
+**Verification evidence (2026-12-10):**
+
+- Orders suite: 180 tests, 817 assertions.
+- Full suite: 866 tests, all passing.
+- PHPStan `--no-progress --memory-limit=1G`: no errors and no new baseline entries.
+- ECS: no errors in every changed path.
+- Cancellation concurrency: real MySQL, independent connections, a third connection holds the order row, `performance_schema` confirms both workers waiting, then one cancellation succeeds and the other observes `InvalidOrderTransitionException`. The test fails if `lockForUpdate()` is removed.
+- `save()` no-op: an existing order with an unchanged status is persisted without being reported as `OrderNotFoundException`.
+
+**AC-06 coverage:** Partially covered. The explicit repeated-cancellation policy is implemented and tested (second cancellation returns `409 invalid_order_transition` with no second business effect). Stock-release deduplication belongs to the future reservation-release task.
 
 **Open items:**
 
 - OD-001 remains `Open` and blocks order confirmation.
-- OD-006 remains `Open` and blocks automatic reservation retries.
-- OD-002 remains `Open`; it does not block this task.
+- OD-006 remains `Open` and blocks automatic reservation retries and confirmation.
+- OD-002 remains `Open`; Task007 does not publish integration events or introduce aggregate versions.
 - OD-005 remains `Deferred`; Orders uses opaque `ProductId` references.
+- Order confirmation, Inventory reservation and reservation release are not implemented.
+- No Orders integration event, Outbox record or consumer is introduced.
 
-No implementation may start until the implementation plan and each phase are explicitly approved.
+**Review status:** Task007 remains `Implemented (pending review)` until explicit technical review approval. No push or pull request has been created.

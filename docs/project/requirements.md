@@ -299,14 +299,14 @@ Projection initialization and reconciliation must have a documented strategy.
 
 ### Order Lifecycle and Business Rules
 
-- Whether an order is created directly in the `pending` state or confirmed within the same use case.
-- Whether modifying already-created orders is allowed.
+- ~~Whether an order is created directly in the `pending` state or confirmed within the same use case.~~ Resolved by Task007: orders are created in `pending`; confirmation is a separate use case that remains blocked by OD-001 and OD-006.
+- ~~Whether modifying already-created orders is allowed.~~ Resolved by Task007 for the MVP: order lines are immutable; corrections require cancel-and-recreate.
 - Reservation expiration policy.
 - HTTP request idempotency key policy.
-- Exact error format and HTTP status codes.
+- ~~Exact error format and HTTP status codes.~~ Resolved for the Orders MVP: `application/problem+json` with documented `404`, `409` and `422` responses.
 - Authentication and authorization.
 - Cancellation policy after events have been published.
-- Whether order lines retain product descriptive snapshots.
+- ~~Whether order lines retain product descriptive snapshots.~~ Resolved for the Orders MVP: no descriptive snapshot; `ProductId` is an opaque reference.
 
 ### Inventory Operations and API
 

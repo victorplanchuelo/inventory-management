@@ -14,7 +14,7 @@ Each task describes a bounded piece of work derived from the project requirement
 | 004 | `004-inbox-idempotent-consumers-and-event-ordering.md` | Idempotent message consumption, Inbox and event ordering. | Verified |
 | 005 | `005-orders-inventory-availability-projection.md` | Orders-owned Inventory availability projection and advisory queries. | Verified |
 | 006 | `006-inventory-persistence-and-stock-reservation.md` | Inventory persistence and Stock Reservation. | Verified |
-| 007 | `007-orders-domain-and-application-foundation.md` | Orders aggregate, line consolidation, lifecycle, persistence and MVP use cases. | Proposed |
+| 007 | `007-orders-domain-and-application-foundation.md` | Orders aggregate, line consolidation, lifecycle, persistence and MVP use cases. | Implemented (pending review) |
 
 The table describes the documents currently present. It is not a commitment to execute tasks in numerical order. Execution order must respect the actual dependencies and the implementation plan approved for each task.
 
@@ -26,9 +26,9 @@ The table describes the documents currently present. It is not a commitment to e
 
 **Task 005 verification note:** Phase 1 is committed as `7ee84f9`. Phase 2 is committed as `9f9b7e5`. Phase 3 is committed as `42ffeb8`. The technical review was verified on 2026-12-01 and approved and the task is `Verified`.
 
-**Task 007 planning note:** The Task007 specification and four-phase implementation plan were created on 2026-12-02. The task is `Proposed` and no implementation has started. Implementation requires explicit approval of the plan and of each phase.
+**Task 007 delivery note:** Task007 followed the approved four-phase plan: create order (`1b644dc`), retrieve order (`a905639`), cancel order with a row-locked transition (`855f667`) and documentation closure. Verification on 2026-12-10: Orders suite 180 tests / 817 assertions, full suite 866 tests, all passing, PHPStan and ECS clean. The task is `Implemented (pending review)` and awaits explicit technical review approval.
 
-Tasks 001, 002, 003, 004, 005 and 006 are `Verified`. Task 007 is `Proposed` and awaits explicit approval before implementation.
+Tasks 001, 002, 003, 004, 005 and 006 are `Verified`. Task 007 is `Implemented (pending review)`.
 
 Future capabilities must not be treated as current implementation scope merely because they appear in requirements, ADRs or proposed task documents.
 

@@ -26,64 +26,74 @@ Each context owns its own domain model, persistence and business rules.
 
 **Responsibility:** preserve order consistency and enforce valid order state transitions.
 
-Concepts:
+Implemented concepts:
 
 - `Order`: Aggregate Root.
 - `OrderId`: order identity.
-- `OrderItem`: order line, containing a product reference and requested quantity.
-- `ProductId`: reference to a product owned by Catalog, or an opaque identifier if Catalog is not yet implemented.
-- `Quantity`: positive quantity Value Object for order lines.
-- `OrderStatus`: explicit order lifecycle state.
-- `OrderRepository`: Domain repository contract for the `Order` aggregate.
+- `OrderLines`: composed collection of `OrderLine` objects.
+- `OrderLine`: product reference and requested quantity.
+- `ProductId`: opaque external product reference.
+- `Quantity`: positive quantity Value Object; `MAX = 1_000_000`.
+- `OrderStatus`: explicit order lifecycle state with `canTransitionTo()`.
+- `OrderRepository`: Domain contract for the `Order` aggregate.
 
 `OrderRepository` belongs to the Domain layer because it represents the collection and lifecycle of Order aggregates. The Application layer uses this contract to coordinate use cases, and Infrastructure provides its implementation.
 
-Candidate states include:
+Implemented states:
 
 - `Pending`
 - `Confirmed`
 - `Cancelled`
 
-The final state model and permitted transitions must be specified before implementation.
+Permitted transitions:
 
-### 2.2. Candidate Invariants
+| Current state | Target state | Permitted |
+|---|---|---|
+| `Pending` | `Confirmed` | Yes |
+| `Pending` | `Cancelled` | Yes |
+| `Confirmed` | `Cancelled` | Yes |
+| `Cancelled` | any | No |
+| `Confirmed` | `Pending` | No |
+| `Confirmed` | `Confirmed` | No |
+| `Pending` | `Pending` | No |
+
+Orders are created in `Pending`. `Confirmed` exists for a future confirmation integration; no MVP endpoint reaches it.
+
+See `docs/architecture/orders-domain-and-lifecycle.md` for the complete implemented lifecycle, persistence and API contract.
+
+### 2.2. Implemented Invariants
 
 - An order must contain at least one line.
-- Every order line must have a positive quantity.
+- Every order line must have a positive quantity and must not exceed `Quantity::MAX`.
+- Duplicate `ProductId` lines are consolidated by summing their quantities.
+- Consolidation overflow is detected before it happens and persists nothing.
+- The first occurrence of a `ProductId` determines its line position.
 - An order that has been cancelled cannot be confirmed.
-- An order cannot be cancelled in a non-cancellable state.
-- An order cannot be confirmed until all required stock reservations have succeeded.
+- `Cancelled` is terminal.
+- An order cannot be confirmed until all required stock reservations have succeeded; that confirmation flow is not implemented.
 - An order must not be considered confirmed when only some of its lines have been reserved.
 
-The aggregate must protect its own state and invariants.
+The aggregate protects its own state and invariants and exposes no public status setter.
 
-The use case coordinates the reservation process across Orders and Inventory. The `Order` aggregate must not hold a direct reference to an Inventory aggregate or access Inventory persistence.
+A future confirmation use case will coordinate the reservation process across Orders and Inventory. The `Order` aggregate must not hold a direct reference to an Inventory aggregate or access Inventory persistence. The coordination protocol remains open under OD-001.
 
-### 2.3. Candidate Domain Events
+### 2.3. Domain Events
 
-- `OrderCreated`
-- `OrderConfirmed`
-- `OrderCancelled`
+- `OrderCreatedDomainEvent` with `orderId` and `lines`.
+- `OrderConfirmedDomainEvent` with `orderId`.
+- `OrderCancelledDomainEvent` with `orderId`.
 
-These names are candidates. The exact events, payloads and timing must be defined in the relevant task specification.
+Event names are `orders.order.created`, `orders.order.confirmed` and `orders.order.cancelled`.
+
+These are internal domain events. The aggregate records them in memory only; the MVP does not dispatch, persist or publish them. No Orders integration event or Outbox record is defined.
 
 ### 2.4. Order and Product Information
 
-Orders refer to products through `ProductId`.
+Orders refer to products through `ProductId` as an opaque external reference. Orders does not validate product existence and does not depend on Catalog.
 
-If Catalog is available, Orders may maintain a local product projection for read purposes, containing only the information needed by its use cases and API responses.
+The MVP stores no product-descriptive snapshot on an order line: no product name, SKU, variant, price, currency, discount or tax.
 
-For example, a projection may contain:
-
-- `ProductId`
-- SKU
-- Product name
-
-This projection is owned by Orders and updated through Catalog integration events.
-
-It is not a Product aggregate and must not become an alternative source of truth for Catalog.
-
-The exact product information that must be retained on an order line, including whether descriptive values are snapshotted at order creation, remains to be specified.
+A future Catalog integration may introduce a local product projection for read purposes. It would be owned by Orders, updated through Catalog integration events and would not become an alternative source of truth for Catalog.
 
 ## 3. Inventory Context
 
@@ -404,8 +414,8 @@ Concurrency protection for stock operations must follow ADR 002, including deter
 
 The following points require explicit resolution in the relevant task specifications or ADRs:
 
-1. The final order lifecycle states and permitted transitions.
-2. Whether order lines retain product descriptive snapshots.
+1. ~~The final order lifecycle states and permitted transitions.~~ Resolved for the MVP by Task007: `pending`, `confirmed`, `cancelled`, with the transitions documented in `docs/architecture/orders-domain-and-lifecycle.md`.
+2. ~~Whether order lines retain product descriptive snapshots.~~ Resolved for the MVP by Task007: no descriptive snapshot is stored; `ProductId` is an opaque reference. A future Catalog integration may change this.
 3. The exact integration event payloads, versions and publication requirements.
 4. The aggregate versioning strategy for detecting out-of-order messages.
 5. The initialization and reconciliation strategy for each projection.

@@ -39,6 +39,8 @@ The business requirement remains that an order must never be confirmed unless al
 
 The coordination protocol required to guarantee this rule across the two contexts has not yet been decided.
 
+Task007 implements the Orders lifecycle, creation, retrieval and cancellation without implementing confirmation or Inventory reservation coordination. It does not resolve this decision.
+
 **Decision required:**
 
 Determine how order confirmation can guarantee that an order is not confirmed without all required stock being reserved, without silently introducing cross-context persistence coupling or assuming a distributed transaction.
@@ -222,6 +224,8 @@ Before defining or implementing the Catalog foundation, or when product creation
 Task006 delivers atomic single-product and multi-product reservations. The application commands generate reservation identifiers internally and do not accept a caller-supplied request identity.
 
 Inventory guarantees that each reservation identifier is applied at most once. It cannot identify two separate requests as the same business intent. A caller that retries after an ambiguous failure, such as a timeout after the Inventory transaction committed, can therefore create a second reservation.
+
+Task007 does not call Inventory reservations and introduces no retry policy, so this decision remains open.
 
 **Decision required:**
 

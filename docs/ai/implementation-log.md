@@ -50,6 +50,56 @@ Use one entry per task. Keep the log brief and factual.
 
 ## Log
 
+### 2026-12-10 — Task 007: Orders Domain and Application Foundation
+
+**Objective**
+
+- Deliver the Orders MVP: create, retrieve and cancel orders with an Orders-owned aggregate, persistence, application use cases and HTTP API.
+- Keep confirmation, Inventory reservation and reservation release out of scope.
+- Record the cancellation concurrency and repeated-cancellation policy required by AC-06.
+
+**Research**
+
+- Files inspected: existing Orders availability projection, shared aggregate/event/UUID contracts, `TransactionalSession`, Inventory row-locking and concurrency tests, MySQL schema conventions, Task007 specification and the approved four-phase plan.
+- Existing behavior: Orders already owned the advisory Inventory availability projection. No Orders aggregate, order schema or order API existed.
+- Reused contracts: `AggregateRoot`, `DomainEvent`, `Uuid`, `UuidGenerator`, `TransactionalSession`, `ApiBaseController`, `QueryBus` and the configured Orders route prefix/Inbox context.
+- Verified facts: MySQL 8.0, real testing database, `performance_schema.data_lock_waits` readable by the application user.
+- Hypotheses/risks: line ordering and duplicate detection needed explicit database constraints; concurrency had to prove a real lock wait rather than two sequential executions.
+
+**Approved Plan**
+
+- Files: Orders Domain, Application, Persistence and API code; two migrations; unit, integration, concurrency and API tests; Orders provider and routes.
+- Four phases: create end-to-end, retrieve by identifier, cancel with confirmed-order guard and concurrency proof, documentation closure.
+- Acceptance criteria: Task007 section 11; AC-06 partial coverage.
+
+**Implementation**
+
+- Changes made: `Order` aggregate with `OrderLines` composition and consolidation, `Quantity::MAX = 1_000_000`, explicit `OrderStatus` transitions, internal created/confirmed/cancelled events, Orders repository and MySQL adapter, problem+json responses, and `POST /orders`, `GET /orders/{orderId}` and `POST /orders/{orderId}/cancel`.
+- Persistence: `orders` and `orders_order_lines` with status and quantity checks, technical line id, unique `(order_id, product_id)` and `(order_id, position)`, ordered reads by `position`.
+- Cancellation: transaction with one attempt, `searchForUpdate()` requiring an active transaction and `FOR UPDATE`, status-only `save()`, confirmed-order guard and repeated-cancellation rejection.
+- Decisions taken: orders are created in `Pending`; confirmation is deferred; no commercial data; domain events stay in memory; no automatic retries; `save()` checks existence explicitly and treats an unchanged status as a no-op.
+- Discarded changes and reasons: route-level UUID constraints plus a fallback were replaced by controller validation because Laravel returned its HTML 404 before the controller; a trigger-based no-op test was discarded because binary logging required SUPER privileges.
+
+**Verification**
+
+- Command: `php vendor/bin/phpunit tests/Unit/Orders tests/Integration/Orders tests/Api/Orders`
+- Result: 180 tests, 817 assertions.
+- Command: `php vendor/bin/phpunit`
+- Result: 866 tests, all passing.
+- Command: `php vendor/bin/phpstan analyse --no-progress --memory-limit=1G`
+- Result: no errors, baseline unchanged.
+- Command: `php vendor/bin/ecs check` for every changed path
+- Result: no errors.
+- Concurrency: real MySQL with independent connections; a third connection holds the order row, both workers are observed waiting in `performance_schema`, and only one transition is effective. The test fails if `lockForUpdate()` is removed.
+- Environment: Docker app, MySQL and RabbitMQ services.
+- Tests not executed: none.
+
+**Human Review**
+
+- Can I explain the change without assistance? Pending human review.
+- What would I change if I had more time? Add explicit coverage of `Confirmed -> Pending` through the aggregate if a public path is introduced.
+- What technical debt remains? Confirmation, Inventory reservation/release, Orders integration events, Outbox publication, authentication, request idempotency and order listing remain future work. AC-06 stock-release deduplication belongs to the reservation-release task.
+
 ### 2026-11-28 — Task 005 Phase 3: Fenced Snapshot Initialization and Reconciliation
 
 **Objective**
