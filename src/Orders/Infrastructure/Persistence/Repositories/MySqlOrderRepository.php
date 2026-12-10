@@ -12,6 +12,7 @@ use Illuminate\Database\QueryException;
 use Manager\Orders\Domain\Exception\OrderAlreadyExistsException;
 use Manager\Orders\Domain\Order;
 use Manager\Orders\Domain\OrderRepository;
+use Manager\Orders\Domain\ValueObject\OrderId;
 use Manager\Orders\Infrastructure\Persistence\Eloquent\Models\OrderEloquentModel;
 use Manager\Orders\Infrastructure\Persistence\Eloquent\Models\OrderLineEloquentModel;
 use Manager\Orders\Infrastructure\Persistence\Mappers\OrderPersistenceMapper;
@@ -22,6 +23,16 @@ final readonly class MySqlOrderRepository implements OrderRepository
 		private Connection $connection,
 		private OrderPersistenceMapper $mapper
 	) {}
+
+	public function search(OrderId $id): ?Order
+	{
+		$model = $this->orders()
+			->with('lines')
+			->whereKey($id->value())
+			->first();
+
+		return $model instanceof OrderEloquentModel ? $this->mapper->toDomain($model) : null;
+	}
 
 	public function add(Order $order): void
 	{

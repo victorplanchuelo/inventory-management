@@ -37,6 +37,18 @@ final class OrderProblemResponse
 		);
 	}
 
+	public static function orderNotFound(?string $orderId = null): JsonResponse
+	{
+		return self::problem(
+			404,
+			'order-not-found',
+			'Order not found',
+			'The requested order does not exist.',
+			'order_not_found',
+			$orderId === null ? [] : ['orderId' => $orderId]
+		);
+	}
+
 	/**
 	 * @param array<string, mixed> $extra
 	 */

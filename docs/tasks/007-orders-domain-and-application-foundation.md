@@ -570,7 +570,7 @@ Content-Type: application/json
 }
 ```
 
-A missing order returns the documented 404 problem response. A malformed identifier that does not satisfy the route UUID constraint also returns `404 application/problem+json`, not an HTML response from the routing layer.
+A missing order returns the documented 404 problem response. A malformed identifier also returns `404 application/problem+json`, not an HTML response from the routing layer; the controller validates the identifier before querying.
 
 ### 8.3. `POST /orders/{orderId}/cancel`
 

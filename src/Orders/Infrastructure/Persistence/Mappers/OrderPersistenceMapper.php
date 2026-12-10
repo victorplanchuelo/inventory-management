@@ -7,9 +7,31 @@ namespace Manager\Orders\Infrastructure\Persistence\Mappers;
 use DateTimeImmutable;
 use DateTimeZone;
 use Manager\Orders\Domain\Order;
+use Manager\Orders\Domain\OrderLines;
+use Manager\Orders\Domain\ValueObject\OrderId;
+use Manager\Orders\Domain\ValueObject\OrderStatus;
+use Manager\Orders\Infrastructure\Persistence\Eloquent\Models\OrderEloquentModel;
 
 final readonly class OrderPersistenceMapper
 {
+	public function toDomain(OrderEloquentModel $model): Order
+	{
+		$lines = [];
+
+		foreach ($model->lines as $line) {
+			$lines[] = [
+				'productId' => $line->product_id,
+				'quantity' => $line->quantity,
+			];
+		}
+
+		return Order::reconstitute(
+			new OrderId($model->id),
+			OrderLines::fromPrimitives($lines),
+			OrderStatus::from($model->status)
+		);
+	}
+
 	/**
 	 * @return array{id: string, status: string, created_at: string, updated_at: string}
 	 */

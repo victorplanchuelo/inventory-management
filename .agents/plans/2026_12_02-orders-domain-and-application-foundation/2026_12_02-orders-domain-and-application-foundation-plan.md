@@ -214,8 +214,8 @@ Deliver `GET /orders/{orderId}` as a complete vertical slice: read the aggregate
 **Created - HTTP**
 
 - `Manager\Orders\Infrastructure\Api\Controllers\GetOrderController`.
-- `GET /orders/{orderId}` route with a UUID constraint.
-- Orders-specific fallback for malformed identifiers returning `404 application/problem+json`.
+- `GET /orders/{orderId}` route.
+- Controller-level identifier validation returning `404 application/problem+json` for malformed identifiers.
 
 **Created - Tests**
 
@@ -235,7 +235,7 @@ Deliver `GET /orders/{orderId}` as a complete vertical slice: read the aggregate
 - `Manager\Orders\Infrastructure\Persistence\Mappers\OrderPersistenceMapper`: add the read/reconstruction path.
 - `Manager\Orders\Infrastructure\Api\Responses\OrderProblemResponse`: add the `order_not_found` problem.
 - `app/Providers/OrdersServiceProvider.php`: bind and tag `GetOrderQueryHandler`.
-- `routes/orders.php`: add `GET /orders/{orderId}` and the malformed-identifier fallback after the availability route.
+- `routes/orders.php`: add `GET /orders/{orderId}` after the availability route.
 
 #### To-do actions
 
@@ -244,8 +244,8 @@ Deliver `GET /orders/{orderId}` as a complete vertical slice: read the aggregate
 - [ ] Extend `OrderPersistenceMapper` to reconstruct `Order`, `OrderLines` and `OrderLine` from persistence.
 - [ ] Implement `GetOrderQuery` and `GetOrderQueryHandler`.
 - [ ] Implement `GetOrderController` with the 200 and 404 problem responses.
-- [ ] Register `GET /orders/{orderId}` with a UUID constraint after the existing availability route.
-- [ ] Add an Orders route fallback for malformed `{orderId}` values that returns `404 application/problem+json`, not Laravel's default HTML 404.
+- [ ] Register `GET /orders/{orderId}` after the existing availability route.
+- [ ] Validate the `{orderId}` value in the controller and return `404 application/problem+json` for malformed identifiers, not Laravel's default HTML 404.
 - [ ] Tag `GetOrderQueryHandler` as a `query_handler` in `OrdersServiceProvider`.
 - [ ] Add the handler, repository and API tests listed above.
 - [ ] Assert in the malformed-UUID test both the 404 status and the `application/problem+json` content type.

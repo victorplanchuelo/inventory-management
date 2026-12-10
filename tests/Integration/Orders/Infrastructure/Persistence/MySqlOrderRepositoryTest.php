@@ -121,6 +121,34 @@ final class MySqlOrderRepositoryTest extends OrdersIntegrationTestCase
 	}
 
 	#[Test]
+	public function it_should_search_an_order_and_preserve_the_position_order(): void
+	{
+		$orderId = UuidMother::create();
+		$firstProductId = UuidMother::create();
+		$secondProductId = UuidMother::create();
+		$this->repository->add($this->order($orderId, [
+			['productId' => $secondProductId, 'quantity' => 4],
+			['productId' => $firstProductId, 'quantity' => 2],
+		]));
+
+		$order = $this->repository->search(new OrderId($orderId));
+
+		self::assertNotNull($order);
+		self::assertSame($orderId, $order->id()->value());
+		self::assertSame('pending', $order->status()->value);
+		self::assertSame([
+			['productId' => $secondProductId, 'quantity' => 4],
+			['productId' => $firstProductId, 'quantity' => 2],
+		], $order->lines()->toPrimitives());
+	}
+
+	#[Test]
+	public function it_should_return_null_when_searching_an_unknown_order(): void
+	{
+		self::assertNull($this->repository->search(new OrderId(UuidMother::create())));
+	}
+
+	#[Test]
 	public function it_should_reject_a_duplicate_order_identifier(): void
 	{
 		$orderId = UuidMother::create();

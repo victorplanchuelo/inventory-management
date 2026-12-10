@@ -26,6 +26,11 @@ final class Order extends AggregateRoot
 		return $order;
 	}
 
+	public static function reconstitute(OrderId $id, OrderLines $lines, OrderStatus $status): self
+	{
+		return new self($id, $lines, $status);
+	}
+
 	public function id(): OrderId
 	{
 		return $this->id;

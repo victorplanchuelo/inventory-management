@@ -53,6 +53,28 @@ final class OrderTest extends OrdersUnitTestCase
 	}
 
 	#[Test]
+	public function it_should_reconstitute_an_order_without_recording_events(): void
+	{
+		$orderId = UuidMother::create();
+		$productId = UuidMother::create();
+
+		$order = Order::reconstitute(
+			new OrderId($orderId),
+			OrderLines::fromPrimitives([
+				['productId' => $productId, 'quantity' => 5],
+			]),
+			OrderStatus::Confirmed
+		);
+
+		self::assertSame($orderId, $order->id()->value());
+		self::assertSame(OrderStatus::Confirmed, $order->status());
+		self::assertSame([
+			['productId' => $productId, 'quantity' => 5],
+		], $order->lines()->toPrimitives());
+		self::assertSame([], $order->pullDomainEvents());
+	}
+
+	#[Test]
 	public function it_should_not_expose_a_public_status_setter(): void
 	{
 		self::assertFalse(method_exists(Order::class, 'setStatus'));

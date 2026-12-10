@@ -11,6 +11,7 @@ use Manager\Orders\Application\InventoryAvailability\Get\GetInventoryAvailabilit
 use Manager\Orders\Application\InventoryAvailability\Import\ImportInventoryAvailabilitySnapshot;
 use Manager\Orders\Application\InventoryAvailability\Import\InventoryAvailabilitySnapshotParser;
 use Manager\Orders\Application\Order\Create\OrderCreator;
+use Manager\Orders\Application\Order\Get\GetOrderQueryHandler;
 use Manager\Orders\Domain\InventoryAvailability\InventoryAvailabilityRepository;
 use Manager\Orders\Domain\OrderRepository;
 use Manager\Orders\Infrastructure\IntegrationEvent\InventoryStockProjectionSubscriber;
@@ -45,6 +46,7 @@ final class OrdersServiceProvider extends ServiceProvider
 
 		$this->app->tag(InventoryStockProjectionSubscriber::class, 'integration_event_subscriber');
 		$this->app->tag(GetInventoryAvailabilityQueryHandler::class, 'query_handler');
+		$this->app->tag(GetOrderQueryHandler::class, 'query_handler');
 
 		$this->app->singleton(OrderPersistenceMapper::class);
 
