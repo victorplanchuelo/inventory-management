@@ -51,7 +51,7 @@ Specific user profiles, authentication, authorization, and multi-tenancy are out
 - Independently deployable microservices.
 - Full event sourcing.
 - Distributed CQRS or complex projections.
-- Payments, invoicing, shipping, and supplier management.
+- Payments and invoicing, shipping, and supplier management. (Payments for guest checkout are introduced by Task008/ADR 006; invoicing and shipping remain out of scope.)
 - Complex workflow orchestration.
 - Kubernetes and advanced enterprise observability.
 - Exactly-once delivery guarantee.

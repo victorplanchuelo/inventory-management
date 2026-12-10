@@ -7,7 +7,7 @@ The following criteria describe observable outcomes. They should be converted in
 ### AC-01 — Order with Sufficient Stock
 
 **Given** that all products have sufficient available stock  
-**When** an order is created with those line items  
+**When** an order is created with those line items and its checkout completes with a verified captured payment  
 **Then** the order is confirmed and one reservation is recorded for each line item.
 
 ### AC-02 — Insufficient Stock for One Line Item
@@ -15,6 +15,8 @@ The following criteria describe observable outcomes. They should be converted in
 **Given** that one order line item requests more units than are available  
 **When** the order creation/confirmation is attempted  
 **Then** the operation fails with a clear business error, the order is not confirmed, and no partial reservation is persisted.
+
+> **Superseded in part by Task008:** the failure must report **every** unavailable product, and no payment is started.
 
 ### AC-03 — Empty Order
 
@@ -32,11 +34,15 @@ The following criteria describe observable outcomes. They should be converted in
 **When** the order is cancelled  
 **Then** the order transitions to the cancelled state and the reservations are released exactly once.
 
+> **Superseded in part by Task008:** this now also applies to `Confirmed` orders (coordinated release and, when paid, a full refund); Task007's 409 rejection of confirmed cancellation is superseded. Original wording above retained for traceability.
+
 ### AC-06 — Repeated Cancellation
 
 **Given** an order that has already been cancelled  
 **When** cancellation is requested again  
 **Then** the behavior follows the domain's explicit policy and never duplicates the stock release.
+
+> **Superseded in part by Task008:** Task007 defined the repeated-cancellation policy; Task008 additionally exercises and guarantees stock-release deduplication through idempotent release and refund keys. Original wording above retained for traceability.
 
 ## Concurrency and Persistence
 
@@ -197,6 +203,54 @@ CI runs tests, static analysis and the code style checks configured in the repos
 ### AC-31 — Reproducible Setup
 
 Anyone who clones the project can start its dependencies, configure the environment, run migrations and execute tests by following the documentation.
+
+## Guest Checkout, Payments and Expirations (Task008)
+
+### AC-32 — Single Active Attempt and Snapshot
+
+**Given** an order with an active checkout attempt  
+**When** a second attempt or a line change is requested  
+**Then** it is rejected; the attempt operates only on its immutable snapshot of lines, prices and total.
+
+### AC-33 — Reservation Request Replay
+
+**Given** a reservation request already processed by Inventory  
+**When** the same request identity is repeated with the same parameters  
+**Then** the original outcome and reservation identifiers are returned without new reservations; the same identity with different parameters is a conflict.
+
+### AC-34 — Verified Capture Required
+
+**Given** a browser redirect or an apparently successful synchronous response  
+**When** capture has not been verified from authoritative provider state  
+**Then** the order is not confirmed.
+
+### AC-35 — Fifteen-Minute Expiry Races
+
+**Given** the attempt deadline elapses  
+**When** Stripe confirms expiry, confirms completion, or the outcome is unknown  
+**Then** respectively the reservation is released, the capture is processed (refunded if the reservation is no longer valid), or the payment enters progressive reconciliation without a blind second charge.
+
+### AC-36 — Unknown Payment and Order Expiry
+
+**Given** a payment of unknown outcome at the 24-hour order-inactivity expiry  
+**When** the order expires  
+**Then** the order becomes `Cancelled` but the financial case remains open; a later-confirmed capture is refunded in full, and after 24 hours unknown the case is in operational review without being auto-failed.
+
+### AC-37 — Refund Uniqueness
+
+**Given** a refund already created for a payment  
+**When** refund processing is retried or the cancellation is repeated  
+**Then** no second refund is created, and the money counts as returned only on provider confirmation.
+
+### AC-38 — Notifications and Secure Access
+
+Durable notification intents are delivered at-least-once across retries and downtime (a duplicate is possible only in the SMTP-to-`Sent` crash window, never claimed as exactly-once); the confirmation e-mail contains the documented order content and secure link; the link works only with a valid, unexpired, unrevoked token — never with the order identifier alone — and raw tokens appear in no logs or events.
+
+### AC-39 — Line Replacement vs Checkout-Start Serialization (proposed with the line contract)
+
+**Given** a `Pending` order that is eligible for both a line replacement and a checkout start  
+**When** the two operations are attempted concurrently from independent database connections  
+**Then** they serialize on the same order-row lock and re-evaluate eligibility under that lock: either the replacement commits first and the checkout snapshot contains the replaced lines, or checkout commits first and the replacement is rejected with `409 active_checkout_attempt`. Real MySQL lock contention is observed in both orderings, a pre-lock eligibility read never authorizes the operation, and no partial line, snapshot or attempt state remains.
 
 ## Acceptance Criteria Notes
 

@@ -12,6 +12,7 @@ The planned business capabilities are organized into the following bounded conte
 
 - **Orders**: manages customer orders and their lifecycle.
 - **Inventory**: manages physical stock, reservations and availability.
+- **Payments**: manages payment and refund lifecycles against external providers (introduced by Task008).
 - **Catalog**: owns product information when this context is introduced.
 
 Catalog is desirable but is not a prerequisite for the initial Inventory and Orders implementation.
@@ -31,11 +32,13 @@ Implemented concepts:
 - `Order`: Aggregate Root.
 - `OrderId`: order identity.
 - `OrderLines`: composed collection of `OrderLine` objects.
-- `OrderLine`: product reference and requested quantity.
+- `OrderLine`: product reference, requested quantity and (from Task008) a commercial snapshot of unit price and currency.
 - `ProductId`: opaque external product reference.
 - `Quantity`: positive quantity Value Object; `MAX = 1_000_000`.
 - `OrderStatus`: explicit order lifecycle state with `canTransitionTo()`.
 - `OrderRepository`: Domain contract for the `Order` aggregate.
+- `CheckoutAttempt`: independent aggregate (Task008) coordinating one checkout try per order.
+- Guest buyer snapshot and secure-access token records (Task008).
 
 `OrderRepository` belongs to the Domain layer because it represents the collection and lifecycle of Order aggregates. The Application layer uses this contract to coordinate use cases, and Infrastructure provides its implementation.
 
@@ -57,9 +60,9 @@ Permitted transitions:
 | `Confirmed` | `Confirmed` | No |
 | `Pending` | `Pending` | No |
 
-Orders are created in `Pending`. `Confirmed` exists for a future confirmation integration; no MVP endpoint reaches it.
+Orders are created in `Pending`. Task007 left `Confirmed` unreachable; Task008 reaches it only through the checkout flow in ADR 006.
 
-See `docs/architecture/orders-domain-and-lifecycle.md` for the complete implemented lifecycle, persistence and API contract.
+See `docs/architecture/orders-domain-and-lifecycle.md` for the Task007 lifecycle, persistence and API contract, and `docs/architecture/guest-checkout-and-payments.md` for the Task008 checkout design.
 
 ### 2.2. Implemented Invariants
 
@@ -70,12 +73,14 @@ See `docs/architecture/orders-domain-and-lifecycle.md` for the complete implemen
 - The first occurrence of a `ProductId` determines its line position.
 - An order that has been cancelled cannot be confirmed.
 - `Cancelled` is terminal.
-- An order cannot be confirmed until all required stock reservations have succeeded; that confirmation flow is not implemented.
+- An order cannot be confirmed until all required stock reservations have succeeded **and** payment has been verified as captured (Task008).
 - An order must not be considered confirmed when only some of its lines have been reserved.
+- Lines may change only while the order is `Pending` with no active checkout attempt and no live reservations (Task008 policy; contract detail proposed in the Task008 specification).
+- Line prices and totals are always computed from Orders' price source, never from client input (Task008).
 
 The aggregate protects its own state and invariants and exposes no public status setter.
 
-A future confirmation use case will coordinate the reservation process across Orders and Inventory. The `Order` aggregate must not hold a direct reference to an Inventory aggregate or access Inventory persistence. The coordination protocol remains open under OD-001.
+The checkout use cases in Orders coordinate Inventory and Payments through their public application contracts (ADR 006). The `Order` aggregate must not hold a direct reference to an Inventory aggregate or access Inventory persistence. The coordination protocol is decided by ADR 006 (OD-001 resolved).
 
 ### 2.3. Domain Events
 
@@ -91,7 +96,7 @@ These are internal domain events. The aggregate records them in memory only; the
 
 Orders refer to products through `ProductId` as an opaque external reference. Orders does not validate product existence and does not depend on Catalog.
 
-The MVP stores no product-descriptive snapshot on an order line: no product name, SKU, variant, price, currency, discount or tax.
+Task007 stored no product-descriptive snapshot on an order line. Task008 adds only commercial snapshots (unit price, currency, order total) from Orders-owned `product_prices`; no product name, SKU, variant, discount or tax is stored.
 
 A future Catalog integration may introduce a local product projection for read purposes. It would be owned by Orders, updated through Catalog integration events and would not become an alternative source of truth for Catalog.
 
@@ -153,8 +158,10 @@ A reservation represents stock committed to an order.
 Concepts:
 
 - `ReservationId`: reservation identity.
+- `ReservationRequestId`: caller-supplied identity of a batch reservation request (Task008/OD-006).
 - `OrderId`: the order requesting the reservation.
 - `Quantity`: reserved quantity.
+- `expiresAt`: reservation deadline (Task008; 15 minutes by default).
 - Reservation lifecycle state, including whether it is active or released.
 
 The reservation does not have an independent repository. Its lifecycle and consistency are controlled by its owning `StockItem`.
@@ -164,9 +171,10 @@ The aggregate must enforce the following invariants:
 - A reservation must have a unique identity.
 - The reserved quantity must be strictly positive.
 - A reservation must not exceed available stock.
-- Only an active reservation can be released.
-- Releasing a reservation must happen at most once.
+- Only an active reservation can be released; releasing an already-released reservation is an idempotent no-op (Task008).
+- A reservation request identifier must never produce a second set of reservations on replay (Task008).
 - Reservation records and stock counters must remain consistent.
+- An expired reservation must not confirm an order (Task008).
 
 To release a reservation, the application must retrieve its owning `StockItem` through a repository operation such as:
 
@@ -216,29 +224,22 @@ The Inventory context must support the following business capabilities.
 
 The final event payloads and publication requirements must be specified before implementation.
 
-## 4. Coordination Between Orders and Inventory
+## 4. Coordination Between Orders, Inventory and Payments
 
-Order confirmation requires coordination between the Orders and Inventory contexts.
+Order confirmation requires coordination between the Orders, Inventory and Payments contexts, decided by ADR 006 (OD-001 resolved).
 
-The confirmation use case is responsible for coordinating the operation through the application boundaries of both contexts.
+The checkout use cases in Orders coordinate the operation through the application boundaries of all three contexts:
 
-The following consistency rules apply:
-
-- Inventory owns stock reservation and its persistence transaction.
-- Orders owns order confirmation and its persistence transaction.
-- Inventory must reserve all requested stock for an order atomically within its own transaction.
-- An order must never reach the confirmed state unless Inventory has successfully reserved all required stock.
-- Orders must not access Inventory tables directly.
-- Inventory must not depend on the Orders aggregate.
+- Orders snapshots lines, prices and total into a `CheckoutAttempt`, requests an atomic reservation from Inventory, starts the payment in Payments only after a successful reservation, and confirms only after verified capture with a still-valid reservation.
+- Inventory owns stock reservation and its persistence transaction, including reservation-request identity (OD-006) and reservation expiry.
+- Payments owns payment/refund lifecycles and its verified provider-event registry; provider calls never run inside a business transaction.
+- An order must never reach the confirmed state unless Inventory has reserved all required stock **and** payment is verified captured.
+- Orders must not access Inventory or Payments tables directly, and vice versa.
 - `Order` must not reference `StockItem` as an internal entity.
 - Inventory availability projections must never be used as the authority for reservation decisions.
 - Each context must persist its own Outbox records atomically with its local business changes.
 
-A single transaction spanning both contexts must not be assumed.
-
-The coordination protocol must define how failures between the Inventory reservation and Orders persistence operations are handled, including retries, idempotency, compensation and recovery.
-
-This cross-context coordination remains an open architectural decision tracked by OD-001. It must be resolved before implementing order confirmation.
+A single transaction spanning contexts must not be assumed. Failures between steps are handled by idempotent retries, compensation (release/refund) and durable recovery sweeps defined in ADR 006 and `docs/architecture/guest-checkout-and-payments.md`.
 
 ## 5. Cross-Context Projections
 
@@ -415,11 +416,11 @@ Concurrency protection for stock operations must follow ADR 002, including deter
 The following points require explicit resolution in the relevant task specifications or ADRs:
 
 1. ~~The final order lifecycle states and permitted transitions.~~ Resolved for the MVP by Task007: `pending`, `confirmed`, `cancelled`, with the transitions documented in `docs/architecture/orders-domain-and-lifecycle.md`.
-2. ~~Whether order lines retain product descriptive snapshots.~~ Resolved for the MVP by Task007: no descriptive snapshot is stored; `ProductId` is an opaque reference. A future Catalog integration may change this.
+2. ~~Whether order lines retain product descriptive snapshots.~~ Resolved for the MVP by Task007: no descriptive snapshot is stored; `ProductId` is an opaque reference. A future Catalog integration may change this. Task008 adds commercial snapshots (unit price and currency) without product descriptive data.
 3. The exact integration event payloads, versions and publication requirements.
 4. The aggregate versioning strategy for detecting out-of-order messages.
 5. The initialization and reconciliation strategy for each projection.
-6. The exact transaction abstraction and application-level ports for cross-context coordination.
+6. ~~The exact transaction abstraction and application-level ports for cross-context coordination.~~ Resolved by Task008/ADR 006 for guest checkout: synchronous reservation and payment contracts plus Outbox facts, with `CheckoutAttempt` in Orders.
 7. The timing and scope of introducing Catalog.
 
 The following decisions are already established and must not be reopened without an explicit architecture review:

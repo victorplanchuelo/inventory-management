@@ -1,5 +1,7 @@
 # Orders Domain and Lifecycle
 
+> **Evolution note (Task008):** This document describes the Task007 MVP as implemented. Task008 extends it with guest checkout, `CheckoutAttempt`, price snapshots, buyer snapshot, secure access, confirmed-order cancellation and a governed line-modification policy (ADR 006). Where they conflict, Task008 documents prevail: `docs/architecture/guest-checkout-and-payments.md` and `docs/tasks/008-guest-checkout-payments-and-orders.md`. The line-replacement implementation contract recorded there (§7) remains **proposed pending approval**; the immutability rules below remain in force until that approval.
+
 This document describes the Orders model implemented by Task007: aggregate ownership, line rules, lifecycle, persistence, application use cases and HTTP contract.
 
 It documents the MVP that exists in the repository. It does not introduce future capabilities.
@@ -197,8 +199,8 @@ These capabilities require explicit architectural decisions and must not be adde
 
 ## 10. Open Decisions
 
-- **OD-001** remains `Open` and blocks order confirmation.
-- **OD-006** remains `Open` and blocks automatic reservation retries and confirmation.
+- **OD-001** was `Open` during Task007; resolved for Task008 by ADR 006.
+- **OD-006** was `Open` during Task007; resolved for Task008 by ADR 006.
 - **OD-002** remains `Open`; Task007 does not publish integration events or introduce aggregate versions.
 - **OD-005** remains `Deferred`; Orders uses opaque `ProductId` references.
 

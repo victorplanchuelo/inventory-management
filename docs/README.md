@@ -19,6 +19,7 @@ System structure, domain model and architectural conventions:
 - `architecture/architecture.md`: overall architecture and bounded-context relationships.
 - `architecture/domain-model.md`: domain concepts, aggregates, responsibilities and invariants.
 - `architecture/orders-domain-and-lifecycle.md`: implemented Orders aggregate, line rules, lifecycle, persistence and HTTP contract.
+- `architecture/guest-checkout-and-payments.md`: Task008 guest checkout, Stripe payments, confirmation, expirations, reconciliation, refunds, notifications and secure access.
 - `architecture/architectural-reference.md`: implementation conventions and architectural patterns.
 - `architecture/outbox-operations.md`: operational runbook for the Transactional Outbox, publisher supervision, monitoring, retries, retention and purge.
 - `architecture/inbox-operations.md`: operational runbook for per-context Inboxes, idempotent consumers, ordering policies, failure routing, observability, retention and purge.
@@ -34,6 +35,7 @@ Architectural Decision Records document important decisions, their context and c
 - `adr/003-outbox-rabbitmq.md`: transactional Outbox and reliable RabbitMQ publication.
 - `adr/004-integration-events-and-cross-context-communication.md`: integration event contracts, versioning and cross-context communication.
 - `adr/005-cross-context-projections.md`: projection ownership, eventual consistency, API read models and reconciliation.
+- `adr/006-guest-checkout-and-cross-context-coordination.md`: Task008 coordination protocol (resolves OD-001/OD-006), Payments ownership, expirations, reconciliation and notifications.
 
 - **[Open Decisions Register](architecture/open-decisions.md)**: registro centralizado de decisiones arquitectónicas pendientes, aplazadas y en revisión. Consulta este documento para conocer los asuntos que deben resolverse antes de abordar determinadas funcionalidades o cambios.
 
@@ -54,6 +56,7 @@ Start with `tasks/README.md` for the task index, dependencies and implementation
 | 05 | `tasks/005-orders-inventory-availability-projection.md` | Orders-owned Inventory availability projection and advisory API query. |
 | 06 | `tasks/006-inventory-persistence-and-stock-reservation.md` | Inventory persistence, transactional stock reservation and integration events. |
 | 07 | `tasks/007-orders-domain-and-application-foundation.md` | Orders aggregate, line consolidation, lifecycle, persistence and MVP use cases. |
+| 08 | `tasks/008-guest-checkout-payments-and-orders.md` | Guest checkout, inventory reservation, Stripe payments, confirmation, refunds, expirations, reconciliation and notifications. |
 
 Task documents define scope, responsibilities, dependencies, expected behaviour and verification criteria before implementation begins.
 
@@ -79,6 +82,7 @@ docs/
 │   ├── architecture.md
 │   ├── domain-model.md
 │   ├── orders-domain-and-lifecycle.md
+│   ├── guest-checkout-and-payments.md
 │   ├── architectural-reference.md
 │   ├── outbox-operations.md
 │   ├── inbox-operations.md
@@ -89,7 +93,8 @@ docs/
 │   ├── 002-atomic-stock-reservation.md
 │   ├── 003-outbox-rabbitmq.md
 │   ├── 004-integration-events-and-cross-context-communication.md
-│   └── 005-cross-context-projections.md
+│   ├── 005-cross-context-projections.md
+│   └── 006-guest-checkout-and-cross-context-coordination.md
 ├── tasks/
 │   ├── README.md
 │   ├── 001-inventory-foundation.md
@@ -98,7 +103,8 @@ docs/
 │   ├── 004-inbox-idempotent-consumers-and-event-ordering.md
 │   ├── 005-orders-inventory-availability-projection.md
 │   ├── 006-inventory-persistence-and-stock-reservation.md
-│   └── 007-orders-domain-and-application-foundation.md
+│   ├── 007-orders-domain-and-application-foundation.md
+│   └── 008-guest-checkout-payments-and-orders.md
 └── ai/
     ├── working-agreements.md
     └── implementation-log.md

@@ -1,6 +1,6 @@
 # ADR 002 — Atomic Inventory Reservation and Order Confirmation
 
-- **Status:** Proposed — revision of the initial decision
+- **Status:** Proposed — revision of the initial decision; cross-context coordination superseded by ADR 006 (2026-12-10)
 - **Date:** 2026-11-08
 - **Supersedes:** Initial transaction-boundary decision recorded on 2026-11-05
 
@@ -186,3 +186,12 @@ The following decisions require explicit review and approval:
 Until these questions are resolved, order confirmation implementation remains blocked.
 
 Any accepted resolution must update this ADR and the relevant task specifications.
+
+## Partial supersession note (2026-12-10)
+
+ADR 006 partially supersedes this ADR without rewriting the history above:
+
+- **Remains in force:** Inventory reservation atomicity within Inventory (Decision §1), Inventory ownership of its reservation transaction and Outbox (§2), and Orders ownership of order persistence (§3), including all rejected alternatives based on them.
+- **Superseded:** Decision §4 ("cross-context order confirmation remains unresolved"), the "Options to Evaluate" list, and the six open questions above. The decided protocol — synchronous reservation, payment only after reservation, confirmation only after verified capture with an atomically confirmed hold, explicit compensation and durable recovery — is recorded in ADR 006, which resolves OD-001 and OD-006.
+
+The text above is retained unchanged as the historical record of the decision path.

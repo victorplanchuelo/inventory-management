@@ -24,11 +24,11 @@ Order confirmation must never result in a confirmed order without the correspond
 
 Orders and Inventory retain ownership of their respective persistence structures and transactions. The implementation must not assume a shared transaction across bounded contexts.
 
-The coordination protocol must explicitly address failures between the Inventory reservation and the Orders persistence operations, including retries, idempotency, compensation and recovery. This protocol is tracked by OD-001 and must be decided before implementing order confirmation.
+The coordination protocol explicitly addresses failures between the Inventory reservation and the Orders persistence operations, including retries, idempotency, compensation and recovery. It is decided by ADR 006 for guest checkout (Task008) and must be followed by any confirmation implementation.
 
 RabbitMQ must not participate in the synchronous decision of whether stock is available. No network I/O to RabbitMQ may occur while an Inventory transaction holds database locks.
 
-Whether order creation and confirmation are performed in one use case or separate use cases remains a lifecycle decision to be resolved in the Orders task specification.
+Order creation and confirmation are separate use cases (Task007/Task008): orders are created `Pending`; confirmation requires verified payment capture and a still-valid reservation.
 
 ### FR-03 — Retrieve Order
 
@@ -40,13 +40,15 @@ Projection-backed information must be understood as eventually consistent.
 
 ### FR-04 — Cancel Order
 
-The API must allow requesting the cancellation of an order in a cancellable state.
+The API must allow requesting the cancellation of an order in a cancellable state (`Pending` or `Confirmed`).
 
-If active reservations exist, they must be released consistently.
+If active reservations exist, they must be released consistently and idempotently.
 
 Repeated cancellation requests must not release the same reservation more than once.
 
-The cancellation operation must respect the order lifecycle and reservation state rules.
+If the order was paid, cancellation initiates a full refund; a payment captured during a race with cancellation must be refunded rather than confirming the order.
+
+The cancellation operation must respect the order lifecycle and reservation state rules. `Cancelled` is terminal and orders are never physically deleted.
 
 ### FR-05 — Register Inventory
 
@@ -158,6 +160,34 @@ Candidate events include:
 The exact event contracts and consuming projections must be defined in the Catalog task specification.
 
 Catalog is desirable but is not a prerequisite for the initial Inventory and Orders implementation.
+
+### FR-16 — Guest Checkout Attempts
+
+Each order may have several checkout attempts over time but only one active. An attempt starts only after atomically reserving all lines (15-minute hold, configurable), snapshots the validated lines/prices/total, and ends as succeeded, failed or expired. A new attempt may start only after the previous finished failed/expired while the order remains active; creating an attempt renews the order inactivity period, reading the order does not.
+
+### FR-17 — Product Prices and Commercial Snapshots
+
+Orders owns seeded `product_prices` in the MVP (EUR, minor units; no administration endpoint). Prices are read behind an application contract. Each order line snapshots unit price and currency and the order persists its backend-computed total; client-sent prices/totals are never authoritative, and price changes never rewrite existing snapshots.
+
+### FR-18 — Payments (Stripe, Test Mode)
+
+Payments is a bounded context owning payment and refund lifecycles. Stripe Checkout (hosted, cards only, automatic capture, test mode only) is the initial provider behind an application port; Orders must not depend on Stripe internals. Only verified capture allows confirmation. Synchronous responses, verified webhooks and periodic reconciliation feed the same idempotent processing; redirects are never authoritative and unknown outcomes block new charges for the order.
+
+### FR-19 — Refunds
+
+Refunds follow `Pending -> Processing -> Succeeded|Failed`, each with its own idempotency key linked to the original payment. Retries never create a second refund; money is returned only when the provider confirms it; timeouts are not definitive failures and definitive failures alert operational review.
+
+### FR-20 — Expirations and Reconciliation
+
+Three deadlines are independent: attempt/reservation hold (15 minutes), order inactivity (24 hours from creation or latest attempt creation), and unknown-payment operational review (24 hours). Expiry of an order cancels it and releases holds/sessions without closing an unknown financial case. Reconciliation is durable and progressive (about 1, then 5, then 15 minutes) and recovers after downtime; unknown payments are never auto-failed by elapsed time.
+
+### FR-21 — Buyer Notifications
+
+Notification intents are persisted durably with idempotency keys in the owning context and sent asynchronously through Laravel Mail (Mailpit locally). E-mail failures never interrupt business flows. Delivery is at-least-once: a duplicate is possible only in the window between SMTP acceptance and the persisted `Sent` mark. Send one confirmation e-mail intent on order confirmation (no separate payment-received e-mail), plus definitive-payment-failure, checkout-expiry, cancellation, refund-outcome and secure-link notifications; transient/unknown states send nothing.
+
+### FR-22 — Secure Guest Access
+
+Without accounts, the buyer accesses the order through an e-mailed link containing a random token; only its hash is stored. Links are reusable for 90 days (configurable), rotation revokes the previous token, and the order identifier alone grants no access. Raw tokens must never appear in logs, events or referers.
 
 ## Non-Functional Requirements
 
@@ -299,13 +329,13 @@ Projection initialization and reconciliation must have a documented strategy.
 
 ### Order Lifecycle and Business Rules
 
-- ~~Whether an order is created directly in the `pending` state or confirmed within the same use case.~~ Resolved by Task007: orders are created in `pending`; confirmation is a separate use case that remains blocked by OD-001 and OD-006.
-- ~~Whether modifying already-created orders is allowed.~~ Resolved by Task007 for the MVP: order lines are immutable; corrections require cancel-and-recreate.
-- Reservation expiration policy.
+- ~~Whether an order is created directly in the `pending` state or confirmed within the same use case.~~ Resolved by Task007: orders are created in `pending`; confirmation is a separate use case (Task008/ADR 006).
+- ~~Whether modifying already-created orders is allowed.~~ Resolved by Task007 for its MVP (immutable), evolved by Task008: a `Pending` order without an active attempt or live reservations may change lines; details in ADR 006 §7. The implementation contract detail remains proposed pending documentation approval.
+- ~~Reservation expiration policy.~~ Resolved by Task008/ADR 006: 15-minute configurable holds with idempotent expiry handling.
 - HTTP request idempotency key policy.
 - ~~Exact error format and HTTP status codes.~~ Resolved for the Orders MVP: `application/problem+json` with documented `404`, `409` and `422` responses.
-- Authentication and authorization.
-- Cancellation policy after events have been published.
+- General authentication and authorization policy. Guest order access is resolved by Task008/FR-22; user accounts remain out of scope.
+- Cancellation policy after events have been published. (Task008 coordinates release/refund on cancellation; post-publication policy remains for the publishing task.)
 - ~~Whether order lines retain product descriptive snapshots.~~ Resolved for the Orders MVP: no descriptive snapshot; `ProductId` is an opaque reference.
 
 ### Inventory Operations and API

@@ -36,6 +36,10 @@ src/
 │   ├── Domain/
 │   ├── Application/
 │   └── Infrastructure/
+├── Payments/
+│   ├── Domain/
+│   ├── Application/
+│   └── Infrastructure/
 └── Inventory/
     ├── Domain/
     ├── Application/
@@ -56,7 +60,8 @@ Each context owns its data and business rules:
 
 - `Catalog` owns Product identity and product descriptive information.
 - `Inventory` owns stock quantities, availability and reservations.
-- `Orders` owns orders, order lines and order lifecycle.
+- `Orders` owns orders, order lines, checkout attempts, order prices and the order lifecycle.
+- `Payments` owns payment and refund lifecycles and provider-event processing.
 
 A context may store local read models or projections containing information originating from another context. These projections are owned and maintained by the consuming context; they do not transfer ownership of the original information.
 
@@ -240,32 +245,20 @@ Form Requests must:
 - Controllers must communicate with Application through its use cases and contracts.
 - The API entry layer is conceptually an inbound adapter, even though it is physically located inside Infrastructure.
 
-## 4. Main Flow: Creating and Confirming an Order
+## 4. Main Flow: Guest Checkout and Order Confirmation
 
-The order creation and confirmation flow must ensure that inventory reservation and order persistence remain consistent.
+Task008 implements checkout as a multi-step coordination (ADR 006), not as one transaction spanning contexts:
 
-General flow:
+1. Orders creates the order in `Pending`, snapshotting the buyer, line prices and total.
+2. A checkout attempt snapshots the validated lines/prices/total and requests an atomic batch reservation from Inventory through its application boundary (all lines or none, all failures reported, request identity persisted for safe retries).
+3. Only after a successful reservation does Payments create a Stripe-hosted Checkout Session (outside any transaction, with a persisted idempotency key) for the persisted total.
+4. Orders/Payments verify capture from authoritative provider state (webhooks, retrieval or reconciliation — never the browser redirect). At the 15-minute attempt deadline the Stripe session is explicitly expired; reservations are released idempotently unless capture is verified.
+5. Orders confirms the order only when capture is verified **and** the reservation is still valid, committing the status change, its Outbox record and the buyer-notification intent together.
+6. Compensation and recovery are explicit: failed/expired attempts release stock, captured-but-unconfirmable payments are refunded in full, unknown outcomes reconcile progressively, and durable sweeps (expirations, reconciliation, notifications, Outbox publication) finish interrupted work after downtime.
 
-1. The HTTP adapter receives and validates the request format.
-2. The Controller invokes the corresponding Application use case.
-3. Application coordinates the creation of the Order aggregate and its lines.
-4. A MySQL transaction is started through the corresponding transaction abstraction.
-5. The required inventory rows are locked using `SELECT ... FOR UPDATE`, following a deterministic order.
-6. Availability is checked against the authoritative Inventory state.
-7. The entire required stock quantity is reserved.
-8. The order is confirmed and the reservations are persisted.
-9. The corresponding Outbox messages are recorded within the same transaction.
-10. The transaction is committed.
-11. An independent publisher reads pending messages from the Outbox and publishes them to RabbitMQ.
-12. Consumers process messages idempotently and update their own projections when applicable.
+The stock decision must be synchronous and authoritative (Inventory state under lock); it must not be delegated to an asynchronous message or a read projection. The Orders inventory projection may be used to display availability but never to authorize a reservation or confirmation.
 
-The decision to accept or reject a stock reservation must be synchronous and consistent with the business transaction.
-
-This decision must not be delegated to an asynchronous message or a read projection.
-
-An Inventory projection available to Orders may be used to display or search stock information. It is an eventually consistent read model and must never be used as the authority for confirming a reservation.
-
-The details of consistency and atomic reservation are covered by the corresponding ADRs.
+The details are covered by ADR 006 and `docs/architecture/guest-checkout-and-payments.md`.
 
 ## 5. Cross-Context Communication
 

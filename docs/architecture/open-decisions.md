@@ -21,7 +21,7 @@ A decision must not be marked as Decided merely because a preferred option has b
 
 ### OD-001 — Atomicity of Order Confirmation Across Bounded Contexts
 
-**Status:** Open
+**Status:** Decided
 
 **Context:**
 
@@ -37,25 +37,28 @@ The current architecture establishes that:
 
 The business requirement remains that an order must never be confirmed unless all required stock has been successfully reserved.
 
-The coordination protocol required to guarantee this rule across the two contexts has not yet been decided.
+Task007 implemented the Orders lifecycle, creation, retrieval and cancellation without implementing confirmation or Inventory reservation coordination.
 
-Task007 implements the Orders lifecycle, creation, retrieval and cancellation without implementing confirmation or Inventory reservation coordination. It does not resolve this decision.
-
-**Decision required:**
+**Original decision questions (resolved by ADR 006):**
 
 Determine how order confirmation can guarantee that an order is not confirmed without all required stock being reserved, without silently introducing cross-context persistence coupling or assuming a distributed transaction.
 
 Alternatives to evaluate include synchronous reservation with compensation, a pending-confirmation workflow, and any explicitly justified shared-transaction approach.
 
+**Resolution:**
+
+ADR 006 decides the protocol for guest checkout: synchronous atomic reservation through Inventory's application boundary, Stripe payment started only after reservation, confirmation only after verified capture with a still-valid reservation, and explicit compensation (idempotent release, full refund) plus durable recovery sweeps. No transaction spans contexts. See `docs/adr/006-guest-checkout-and-cross-context-coordination.md` and `docs/architecture/guest-checkout-and-payments.md`.
+
 **Related documents:**
 
 - `docs/adr/002-atomic-stock-reservation.md`
+- `docs/adr/006-guest-checkout-and-cross-context-coordination.md`
 - `docs/architecture/architectural-reference.md`
 - `docs/project/requirements.md`
 
 **Resolution trigger:**
 
-Before implementing atomic order confirmation and cross-context coordination.
+Resolved by ADR 006 before Task008 implementation planning.
 
 ---
 
@@ -72,6 +75,8 @@ The event infrastructure must not assume that RabbitMQ delivery ordering alone g
 Task006 publishes Inventory integration events without `aggregateVersion`. The absence is intentional and documented in `docs/architecture/inventory-integration-events.md`; this decision remains open for any future version-based ordering or projection correctness.
 
 Task005 Phase 2 orders the Orders availability projection with a strict `sourceOccurredAt` watermark instead of inventing an aggregate version. Equal timestamps are treated as stale, so two distinct events with the same second-precision timestamp cannot be ordered reliably. That limitation keeps OD-002 open.
+
+Task008 (ADR 006) introduces no aggregate versions: its new consumers rely on state machines, row locks and idempotent processing records. That assessment does not resolve this decision.
 
 **Decision required:**
 
@@ -196,6 +201,8 @@ Decided by the approved Inventory reconciliation fence in Task005 Phase 3. Imple
 
 Orders and Inventory use ProductId as an external UUID reference. Neither context owns product descriptive information.
 
+Task008 assigns Orders ownership of seeded `product_prices` (commercial unit prices in minor units) for the MVP without creating a Catalog aggregate or product descriptive ownership. Catalog scope itself remains deferred below.
+
 Catalog is desirable, but it is not required for the initial Inventory foundation.
 
 **Decision required:**
@@ -217,17 +224,17 @@ Before defining or implementing the Catalog foundation, or when product creation
 
 ### OD-006 — Reservation Request Idempotency
 
-**Status:** Open
+**Status:** Decided
 
 **Context:**
 
-Task006 delivers atomic single-product and multi-product reservations. The application commands generate reservation identifiers internally and do not accept a caller-supplied request identity.
+Task006 delivered atomic single-product and multi-product reservations. The application commands generate reservation identifiers internally and do not accept a caller-supplied request identity.
 
 Inventory guarantees that each reservation identifier is applied at most once. It cannot identify two separate requests as the same business intent. A caller that retries after an ambiguous failure, such as a timeout after the Inventory transaction committed, can therefore create a second reservation.
 
-Task007 does not call Inventory reservations and introduces no retry policy, so this decision remains open.
+Task007 does not call Inventory reservations and introduces no retry policy.
 
-**Decision required:**
+**Original decision questions (resolved by ADR 006):**
 
 Define the identity and retry semantics of a reservation request before Orders confirmation relies on Inventory reservations. At minimum:
 
@@ -236,16 +243,21 @@ Define the identity and retry semantics of a reservation request before Orders c
 - What response is returned for a duplicate request.
 - How retries interact with multi-product batches.
 
+**Resolution:**
+
+ADR 006 decides: the caller supplies a `reservationRequestId` and deterministic per-line reservation identifiers; Inventory persists the identity, a parameter fingerprint and the original outcome atomically; replay with the same parameters returns the original result, reuse with different parameters conflicts, all insufficient lines are reported together, and release is idempotent (already-released succeeds). See `docs/adr/006-guest-checkout-and-cross-context-coordination.md`.
+
 **Related documents:**
 
 - `docs/tasks/006-inventory-persistence-and-stock-reservation.md`
 - `docs/adr/002-atomic-stock-reservation.md`
 - `docs/adr/004-integration-events-and-cross-context-communication.md`
+- `docs/adr/006-guest-checkout-and-cross-context-coordination.md`
 - OD-001 in this register
 
 **Resolution trigger:**
 
-Before Orders confirmation uses Inventory reservations, or before any caller retries reservation requests automatically.
+Resolved by ADR 006 before Task008 implementation planning.
 
 ## 3. Review Process
 
