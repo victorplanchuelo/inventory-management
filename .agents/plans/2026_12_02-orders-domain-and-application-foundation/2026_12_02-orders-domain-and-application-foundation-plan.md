@@ -147,7 +147,7 @@ Deliver `POST /orders` as a complete vertical slice: Domain creation and line co
 - `tests/Unit/Orders/Domain/Event/OrderCreatedDomainEventTest.php`: payload and symmetric primitive round-trip.
 - `tests/Unit/Orders/Application/Order/Create/OrderCreatorTest.php`: identifier generation; `Pending` creation; `add()` inside the transaction; response with consolidated lines; no persistence when the Domain rejects input.
 - `tests/Integration/Orders/Infrastructure/Persistence/MySqlOrderRepositoryTest.php`: `add()` round-trip; duplicate identifier; line ordering; UTC timestamps.
-- `tests/Integration/Orders/Infrastructure/Persistence/OrdersSchemaConstraintsTest.php`: status check; quantity check for zero, negative and above maximum; composite line key; foreign key.
+- `tests/Integration/Orders/Infrastructure/Persistence/OrderSchemaConstraintsTest.php`: status check; quantity check for zero, negative and above maximum; technical primary key; unique product and position keys; foreign key.
 - `tests/Api/Orders/Infrastructure/Api/CreateOrderControllerTest.php`: 201 and `Location`; consolidated response; duplicate lines; 422 for empty, missing, malformed UUID, non-positive and above-maximum quantities; consolidation overflow returns 422 `order_quantity_exceeds_maximum`.
 
 **Modified**

@@ -174,15 +174,17 @@ final readonly class OrderLine
 }
 ```
 
-`OrderLines` is a collection of `OrderLine` objects.
+`OrderLines` is an immutable collection of `OrderLine` objects. It uses composition instead of extending `Collection` so the inherited public constructor cannot bypass consolidation and empty-order invariants.
 
 ```php
 namespace Manager\Orders\Domain;
 
-final class OrderLines extends Collection
+final class OrderLines implements Countable, IteratorAggregate
 {
     /** @param list<OrderLine> $lines */
-    public static function create(array $lines): self;
+    private function __construct(array $lines);
+
+    public static function create(OrderLine ...$lines): self;
 
     public static function fromPrimitives(array $lines): self;
 
@@ -438,15 +440,19 @@ Rules:
 
 | Column | Type | Constraints |
 |---|---|---|
+| `id` | `BIGINT UNSIGNED` | Primary key, auto-increment, persistence only |
 | `order_id` | `CHAR(36)` | Not null, foreign key to `orders.id` |
 | `product_id` | `CHAR(36)` | Not null |
 | `quantity` | `BIGINT UNSIGNED` | Not null |
+| `position` | `INT UNSIGNED` | Not null, 0-based line order |
 | `created_at` | `DATETIME` | Not null, UTC |
 | `updated_at` | `DATETIME` | Not null, UTC |
 
 Constraints and indexes:
 
-- Primary key `(order_id, product_id)`.
+- Primary key `id`.
+- Unique key `orders_order_lines_order_id_product_id_unique` on `(order_id, product_id)`.
+- Unique key `orders_order_lines_order_id_position_unique` on `(order_id, position)`.
 - Foreign key `orders_order_lines_order_id_foreign` with `CASCADE ON DELETE`.
 - `CHECK (quantity >= 1 AND quantity <= 1000000)`.
 
@@ -454,8 +460,12 @@ The literal `1000000` must match `Manager\Orders\Domain\ValueObject\Quantity::MA
 
 Rules:
 
-- The composite primary key enforces one line per product inside an order.
-- There is no separate line identifier in the MVP.
+- The technical `id` exists only to let Eloquent identify a line row. It is not exposed in the Domain or API and does not introduce an `OrderLineId`.
+- The unique `(order_id, product_id)` key enforces one line per product inside an order.
+- The unique `(order_id, position)` key enforces one position per order.
+- Positions are 0-based, contiguous and follow the first-occurrence order fixed by the Domain.
+- Lines are read ordered by `position`, so creation and retrieval return the same order.
+- There is no domain-level line identifier in the MVP.
 - Lines belong exclusively to their order.
 - Line rows are inserted with the order and are not modified afterwards.
 - No product-descriptive snapshot is stored.
@@ -539,7 +549,7 @@ Location: /orders/{orderId}
 }
 ```
 
-The response contains only the fields needed by the MVP use cases.
+The response contains only the fields needed by the MVP use cases. Lines are returned in the persisted position order.
 
 ### 8.2. `GET /orders/{orderId}`
 
@@ -743,9 +753,12 @@ Test:
 - Migrations create `orders` and `orders_order_lines`.
 - The status check rejects unsupported values.
 - The quantity check rejects zero, negative quantities and quantities above `1000000`.
-- The composite key rejects duplicate product lines.
+- The unique product key rejects duplicate product lines.
+- The unique key rejects duplicate line positions.
 - The foreign key preserves referential integrity.
 - Repository round-trip preserves identifiers, status and lines.
+- Persisted positions are contiguous with no repetitions and retrieval keeps the original line order.
+- Duplicate product lines are consolidated into one persisted line per product.
 - `add()` inserts a new aggregate and rejects a duplicate order identifier.
 - `save()` updates an existing status without inserting a new order or modifying lines.
 - `save()` on a missing order fails with `OrderNotFoundException`.
@@ -794,7 +807,8 @@ Test:
 - [ ] Domain events are not published as integration events and no Orders Outbox record is introduced.
 - [ ] `OrderRepository` has explicit `add()` for inserts and `save()` for updates; creation uses `add()` and cancellation uses `save()`.
 - [ ] Orders owns `orders` and `orders_order_lines`, their migrations and repository adapter.
-- [ ] `orders_order_lines` has referential integrity and one line per `(order_id, product_id)`.
+- [ ] `orders_order_lines` has a technical primary key, referential integrity, one line per `(order_id, product_id)` and one position per order.
+- [ ] Persisted line positions preserve the first-occurrence order across creation and retrieval.
 - [ ] No price, currency, discount, tax, variant, customer or product-description column exists.
 - [ ] `POST /orders` returns 201 with the generated identifier, `pending` status and consolidated lines.
 - [ ] `GET /orders/{orderId}` returns 200 or the documented 404 problem.
@@ -871,7 +885,7 @@ Orders treats `ProductId` as an opaque UUID. It does not validate product existe
 - No order listing or search.
 - No line modification; corrections require cancel-and-recreate.
 - `Confirmed` orders cannot be created through the API. If a confirmed order is later loaded from persistence, cancellation is blocked by the Application until reservation release exists.
-- The composite line key and Eloquent `hasMany` relation must be validated before implementation. If Eloquent cannot represent the relation cleanly, the adapter must use the query builder without changing the Domain contract.
+- The technical primary key, unique line keys and Eloquent `hasMany` relation must be validated before implementation. If Eloquent cannot represent the relation cleanly, the adapter must use the query builder without changing the Domain contract.
 - Domain events are registered in memory but are not dispatched, persisted or published. A future task must define Orders integration events, Outbox recording and consumers.
 - Transaction retries are intentionally omitted (`attempts = 1`). Deadlock or transient-failure retry policy is not part of the MVP and must not be assumed from another context.
 - `Quantity::MAX` is an MVP policy limit. Changing it requires updating the Domain constant, the SQL `CHECK` literal, API validation and tests together.
