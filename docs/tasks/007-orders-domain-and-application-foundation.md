@@ -1,6 +1,6 @@
 # Task 007 — Orders Domain and Application Foundation
 
-**Status:** Implemented (pending review)
+**Status:** Verified
 
 **Bounded Context:** Orders
 
@@ -789,42 +789,42 @@ Test:
 
 ## 11. Acceptance Criteria
 
-- [ ] `Order` is an Aggregate Root that protects its status and line invariants.
-- [ ] Orders are created in `Pending`, and no Task007 API path can create another status.
-- [ ] Order creation does not depend on the Inventory availability projection.
-- [ ] An order without lines is rejected by the Domain and by the API.
-- [ ] Zero and negative line quantities are rejected.
-- [ ] Quantities above `Quantity::MAX` (`1000000`) are rejected by the Domain, the API and the persistence constraint.
-- [ ] Duplicate `ProductId` lines are consolidated by summing quantities.
-- [ ] Consolidation overflow throws `OrderQuantityExceedsMaximumException` without wrapping or silently truncating.
-- [ ] Consolidation overflow returns the documented 422 `order_quantity_exceeds_maximum` problem.
-- [ ] The first occurrence determines the consolidated line position.
-- [ ] `Pending -> Confirmed`, `Pending -> Cancelled` and `Confirmed -> Cancelled` are permitted by the Domain.
-- [ ] `Cancelled -> *`, `Confirmed -> Pending` and `Confirmed -> Confirmed` are rejected.
-- [ ] No Application or Infrastructure code sets the status directly.
-- [ ] `Cancelled` is terminal.
-- [ ] The domain records `OrderCreated`, `OrderConfirmed` and `OrderCancelled` domain events. Registering them neither dispatches nor persists them.
-- [ ] Domain events are not published as integration events and no Orders Outbox record is introduced.
-- [ ] `OrderRepository` has explicit `add()` for inserts and `save()` for updates; creation uses `add()` and cancellation uses `save()`.
-- [ ] Orders owns `orders` and `orders_order_lines`, their migrations and repository adapter.
-- [ ] `orders_order_lines` has a technical primary key, referential integrity, one line per `(order_id, product_id)` and one position per order.
-- [ ] Persisted line positions preserve the first-occurrence order across creation and retrieval.
-- [ ] No price, currency, discount, tax, variant, customer or product-description column exists.
-- [ ] `POST /orders` returns 201 with the generated identifier, `pending` status and consolidated lines.
-- [ ] `GET /orders/{orderId}` returns 200 or the documented 404 problem.
-- [ ] Malformed order identifiers return `404 application/problem+json`, never an HTML routing response.
-- [ ] `POST /orders/{orderId}/cancel` cancels `Pending` orders and returns 200.
-- [ ] Cancelling a `Confirmed` order is rejected by the Application with an explicit business error.
-- [ ] Repeated cancellation returns 409 and does not duplicate any business effect.
-- [ ] Concurrent cancellation is row-locked and produces one effective transition.
-- [ ] `OrderCreator` and `OrderCanceller` use `TransactionalSession` with a single attempt and do not reuse Inventory retry mechanisms.
-- [ ] Business and HTTP errors use the documented `application/problem+json` structures.
-- [ ] The API does not query Inventory tables, Eloquent models, repositories or domain classes.
-- [ ] No confirmation use case, reservation, Payment module or Orders/Inventory coordination is implemented.
-- [ ] Unit, application, integration, concurrency and API tests cover the required behaviour and failure cases.
-- [ ] ECS passes for every changed path.
-- [ ] PHPStan level 5 passes without new baseline entries.
-- [ ] The full test suite passes.
+- [x] `Order` is an Aggregate Root that protects its status and line invariants.
+- [x] Orders are created in `Pending`, and no Task007 API path can create another status.
+- [x] Order creation does not depend on the Inventory availability projection.
+- [x] An order without lines is rejected by the Domain and by the API.
+- [x] Zero and negative line quantities are rejected.
+- [x] Quantities above `Quantity::MAX` (`1000000`) are rejected by the Domain, the API and the persistence constraint.
+- [x] Duplicate `ProductId` lines are consolidated by summing quantities.
+- [x] Consolidation overflow throws `OrderQuantityExceedsMaximumException` without wrapping or silently truncating.
+- [x] Consolidation overflow returns the documented 422 `order_quantity_exceeds_maximum` problem.
+- [x] The first occurrence determines the consolidated line position.
+- [x] `Pending -> Confirmed`, `Pending -> Cancelled` and `Confirmed -> Cancelled` are permitted by the Domain.
+- [x] `Cancelled -> *`, `Confirmed -> Pending` and `Confirmed -> Confirmed` are rejected.
+- [x] No Application or Infrastructure code sets the status directly.
+- [x] `Cancelled` is terminal.
+- [x] The domain records `OrderCreated`, `OrderConfirmed` and `OrderCancelled` domain events. Registering them neither dispatches nor persists them.
+- [x] Domain events are not published as integration events and no Orders Outbox record is introduced.
+- [x] `OrderRepository` has explicit `add()` for inserts and `save()` for updates; creation uses `add()` and cancellation uses `save()`.
+- [x] Orders owns `orders` and `orders_order_lines`, their migrations and repository adapter.
+- [x] `orders_order_lines` has a technical primary key, referential integrity, one line per `(order_id, product_id)` and one position per order.
+- [x] Persisted line positions preserve the first-occurrence order across creation and retrieval.
+- [x] No price, currency, discount, tax, variant, customer or product-description column exists.
+- [x] `POST /orders` returns 201 with the generated identifier, `pending` status and consolidated lines.
+- [x] `GET /orders/{orderId}` returns 200 or the documented 404 problem.
+- [x] Malformed order identifiers return `404 application/problem+json`, never an HTML routing response.
+- [x] `POST /orders/{orderId}/cancel` cancels `Pending` orders and returns 200.
+- [x] Cancelling a `Confirmed` order is rejected by the Application with an explicit business error.
+- [x] Repeated cancellation returns 409 and does not duplicate any business effect.
+- [x] Concurrent cancellation is row-locked and produces one effective transition.
+- [x] `OrderCreator` and `OrderCanceller` use `TransactionalSession` with a single attempt and do not reuse Inventory retry mechanisms.
+- [x] Business and HTTP errors use the documented `application/problem+json` structures.
+- [x] The API does not query Inventory tables, Eloquent models, repositories or domain classes.
+- [x] No confirmation use case, reservation, Payment module or Orders/Inventory coordination is implemented.
+- [x] Unit, application, integration, concurrency and API tests cover the required behaviour and failure cases.
+- [x] ECS passes for every changed path.
+- [x] PHPStan level 5 passes without new baseline entries.
+- [x] The full test suite passes.
 
 ### Global acceptance criteria coverage
 
@@ -915,7 +915,7 @@ These capabilities require explicit architectural decisions and must not be adde
 
 ## 14. Delivery Record
 
-**Implementation status:** Implemented (pending review). Phases 1 to 4 are complete; technical review is pending.
+**Implementation status:** Verified. Phases 1 to 4 are complete and the technical review was approved on 2026-12-10.
 
 **Delivered phases:**
 
@@ -946,4 +946,4 @@ These capabilities require explicit architectural decisions and must not be adde
 - Order confirmation, Inventory reservation and reservation release are not implemented.
 - No Orders integration event, Outbox record or consumer is introduced.
 
-**Review status:** Task007 remains `Implemented (pending review)` until explicit technical review approval. No pull request has been created.
+**Review status:** Task007 was verified and the technical review was approved on 2026-12-10. The review confirmed the real row-lock contention evidence, the `save()` no-op semantics and the documentation traceability. No pull request has been created.
