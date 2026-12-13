@@ -32,12 +32,12 @@ Implemented concepts:
 - `Order`: Aggregate Root.
 - `OrderId`: order identity.
 - `OrderLines`: composed collection of `OrderLine` objects.
-- `OrderLine`: product reference, requested quantity and (from Task008) a commercial snapshot of unit price and currency.
+- `OrderLine`: product reference, requested quantity and (from Task008) a commercial snapshot of unit price, currency and line total.
 - `ProductId`: opaque external product reference.
 - `Quantity`: positive quantity Value Object; `MAX = 1_000_000`.
 - `OrderStatus`: explicit order lifecycle state with `canTransitionTo()`.
 - `OrderRepository`: Domain contract for the `Order` aggregate.
-- `CheckoutAttempt`: independent aggregate (Task008) coordinating one checkout try per order.
+- `CheckoutAttempt`: independent aggregate (Task008) coordinating one checkout try per order; owns an immutable copy of the order's commercial snapshot and line revision, and never reads `product_prices`.
 - Guest buyer snapshot and secure-access token records (Task008).
 
 `OrderRepository` belongs to the Domain layer because it represents the collection and lifecycle of Order aggregates. The Application layer uses this contract to coordinate use cases, and Infrastructure provides its implementation.
@@ -77,6 +77,7 @@ See `docs/architecture/orders-domain-and-lifecycle.md` for the Task007 lifecycle
 - An order must not be considered confirmed when only some of its lines have been reserved.
 - Lines may change only while the order is `Pending` with no active checkout attempt and no live reservations (Task008 policy; contract detail proposed in the Task008 specification).
 - Line prices and totals are always computed from Orders' price source, never from client input (Task008).
+- Commercial snapshots are captured only at order creation and explicit line replacement; a checkout attempt copies the order's snapshot and line revision without reading `product_prices` or repricing, and must reject checkout before calling Inventory if the snapshot is missing or inconsistent. The validation includes arithmetic consistency: `lineTotal = quantity × unitPrice`, `orderTotal = Σ lineTotal`, and one currency across all lines and the total (Task008).
 
 The aggregate protects its own state and invariants and exposes no public status setter.
 
@@ -96,7 +97,7 @@ These are internal domain events. The aggregate records them in memory only; the
 
 Orders refer to products through `ProductId` as an opaque external reference. Orders does not validate product existence and does not depend on Catalog.
 
-Task007 stored no product-descriptive snapshot on an order line. Task008 adds only commercial snapshots (unit price, currency, order total) from Orders-owned `product_prices`; no product name, SKU, variant, discount or tax is stored.
+Task007 stored no product-descriptive snapshot on an order line. Task008 adds only commercial snapshots (unit price, currency, line total, order total and line revision) from Orders-owned `product_prices`; no product name, SKU, variant, discount or tax is stored. The order is the sole capture point; a `CheckoutAttempt` stores a derived immutable copy for payment and audit and never queries the price source.
 
 A future Catalog integration may introduce a local product projection for read purposes. It would be owned by Orders, updated through Catalog integration events and would not become an alternative source of truth for Catalog.
 
@@ -230,7 +231,7 @@ Order confirmation requires coordination between the Orders, Inventory and Payme
 
 The checkout use cases in Orders coordinate the operation through the application boundaries of all three contexts:
 
-- Orders snapshots lines, prices and total into a `CheckoutAttempt`, requests an atomic reservation from Inventory, starts the payment in Payments only after a successful reservation, and confirms only after verified capture with a still-valid reservation.
+- Orders creates a `CheckoutAttempt` that copies the order's immutable commercial snapshot (lines, unit prices, currency, line totals, total and line revision) without repricing, requests an atomic reservation from Inventory only after the attempt is persisted, starts the payment in Payments only after a successful reservation, and confirms only after verified capture with a still-valid reservation.
 - Inventory owns stock reservation and its persistence transaction, including reservation-request identity (OD-006) and reservation expiry.
 - Payments owns payment/refund lifecycles and its verified provider-event registry; provider calls never run inside a business transaction.
 - An order must never reach the confirmed state unless Inventory has reserved all required stock **and** payment is verified captured.
@@ -416,7 +417,7 @@ Concurrency protection for stock operations must follow ADR 002, including deter
 The following points require explicit resolution in the relevant task specifications or ADRs:
 
 1. ~~The final order lifecycle states and permitted transitions.~~ Resolved for the MVP by Task007: `pending`, `confirmed`, `cancelled`, with the transitions documented in `docs/architecture/orders-domain-and-lifecycle.md`.
-2. ~~Whether order lines retain product descriptive snapshots.~~ Resolved for the MVP by Task007: no descriptive snapshot is stored; `ProductId` is an opaque reference. A future Catalog integration may change this. Task008 adds commercial snapshots (unit price and currency) without product descriptive data.
+2. ~~Whether order lines retain product descriptive snapshots.~~ Resolved for the MVP by Task007: no descriptive snapshot is stored; `ProductId` is an opaque reference. A future Catalog integration may change this. Task008 adds commercial snapshots (unit price, currency and line total, plus order total and line revision) without product descriptive data.
 3. The exact integration event payloads, versions and publication requirements.
 4. The aggregate versioning strategy for detecting out-of-order messages.
 5. The initialization and reconciliation strategy for each projection.

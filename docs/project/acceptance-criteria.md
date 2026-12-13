@@ -210,7 +210,7 @@ Anyone who clones the project can start its dependencies, configure the environm
 
 **Given** an order with an active checkout attempt  
 **When** a second attempt or a line change is requested  
-**Then** it is rejected; the attempt operates only on its immutable snapshot of lines, prices and total.
+**Then** it is rejected; the attempt operates only on its immutable snapshot, copied from the order's snapshot at attempt creation without repricing.
 
 ### AC-33 — Reservation Request Replay
 
@@ -251,6 +251,12 @@ Durable notification intents are delivered at-least-once across retries and down
 **Given** a `Pending` order that is eligible for both a line replacement and a checkout start  
 **When** the two operations are attempted concurrently from independent database connections  
 **Then** they serialize on the same order-row lock and re-evaluate eligibility under that lock: either the replacement commits first and the checkout snapshot contains the replaced lines, or checkout commits first and the replacement is rejected with `409 active_checkout_attempt`. Real MySQL lock contention is observed in both orderings, a pre-lock eligibility read never authorizes the operation, and no partial line, snapshot or attempt state remains.
+
+### AC-40 — Commercial Snapshot Capture and Copy (proposed with the Task008 snapshot policy)
+
+**Given** an order whose lines were created or replaced under the commercial snapshot policy
+**When** a checkout attempt is created
+**Then** the attempt copies lines, unit prices, currency, line totals, total and line revision without reading `product_prices` or repricing; the copy is validated before commit for equality with the order snapshot and for arithmetic consistency (`lineTotal = quantity × unitPrice`, `orderTotal = Σ lineTotal`, one currency across lines and total), and checkout is rejected before calling Inventory if the snapshot is missing or inconsistent; no automatic backfill from current prices occurs.
 
 ## Acceptance Criteria Notes
 

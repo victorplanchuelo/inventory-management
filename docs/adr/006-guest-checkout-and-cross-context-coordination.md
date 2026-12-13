@@ -1,6 +1,6 @@
 # ADR 006 — Guest Checkout Coordination, Payments and Cross-Context Consistency
 
-- **Status:** Accepted for the coordination protocol; the line-replacement contract detail recorded in the Task008 specification remains **proposed pending explicit approval**
+- **Status:** Accepted for the coordination protocol and the commercial-snapshot policy (B47-B-1); the line-replacement contract detail recorded in the Task008 specification remains **proposed pending explicit approval**
 - **Date:** 2026-12-10
 - **Resolves:** OD-001 and OD-006
 - **Related:** ADR 002, ADR 003, ADR 004, ADR 005; Task008
@@ -17,7 +17,7 @@ The following decisions were functionally agreed and are recorded here. Implemen
 
 ### 1. Bounded-context ownership
 
-- **Orders** owns the `Order` aggregate, order lines, commercial snapshots (unit price and currency per line, order total), the guest buyer snapshot, secure guest-access tokens, `CheckoutAttempt` aggregates and use cases, and buyer notification intents.
+- **Orders** owns the `Order` aggregate, order lines, commercial snapshots (unit price, currency and line total per line, order total and line revision), the guest buyer snapshot, secure guest-access tokens, `CheckoutAttempt` aggregates and use cases, and buyer notification intents.
 - **Inventory** owns stock, availability and reservations, including the identity and idempotency of reservation requests and reservation expiry.
 - **Payments** (new bounded context) owns `Payment` and `Refund` aggregates, Stripe Checkout Sessions and PaymentIntents as provider references, refunds, and its own registry of verified provider webhook events.
 - **Checkout is not a new bounded context in Task008.** The checkout process lives in Orders with its own `CheckoutAttempt` aggregate and use cases, coordinating Inventory and Payments through their public application contracts. It may be extracted later if its complexity justifies it.
@@ -27,12 +27,20 @@ The following decisions were functionally agreed and are recorded here. Implemen
 
 No transaction spans bounded contexts and no context accesses another context's persistence. Coordination is synchronous where an immediate authoritative answer is required and asynchronous (Outbox/RabbitMQ) for facts:
 
-1. Orders starts a checkout attempt and snapshots the validated lines, unit prices, currency and total into the attempt.
-2. Orders requests an atomic batch reservation from Inventory through its application boundary. Inventory either reserves every line or none, and reports every line that cannot be reserved.
+1. Orders starts a checkout attempt and copies the order's immutable snapshot of lines, unit prices, currency, line totals, total and line revision into the attempt without repricing.
+2. Once the attempt is persisted, Orders requests an atomic batch reservation from Inventory through its application boundary, with no Orders lock held during the call. Inventory either reserves every line or none, and reports every line that cannot be reserved.
 3. Only after a successful reservation does Payments create a Stripe-hosted Checkout Session for the persisted amount. Stripe calls never run inside a database transaction holding locks.
 4. The order is confirmed only when the payment is **verified as captured** (authoritative PaymentIntent/session state, not a redirect or a synchronous HTTP response) **and** the reservation is still valid. Verified capture puts the attempt in a distinct `Captured` state (confirmation pending) — an interrupted confirmation never marks the checkout completed. Inventory confirms the hold atomically (clearing its expiry) as part of this step.
 5. Compensation is explicit: failed or expired attempts release the reservation idempotently; a captured payment that cannot lead to confirmation produces a full refund; a cancelled order never becomes confirmed.
 6. Interrupted operations are recovered by durable sweeps (expirations and reconciliation, §4–§6), not by assuming any step completed.
+
+### 2.1 Commercial snapshot ownership (B47-B-1)
+
+- Orders is the only context that reads `product_prices` and the only capture point for commercial snapshots. Capture happens at **order creation** and at each **explicit line replacement**; the order stores the complete snapshot for that line revision, including unit price, currency, line total and order total.
+- A checkout attempt copies the order's snapshot at attempt creation, including `lineRevision`, without reading `product_prices` and without repricing. The copy is immutable and is the amount used for payment, confirmation, refund and notification.
+- Before the attempt is committed, Orders validates that the copied lines, totals, currency and revision are complete and equal to the order's snapshot. The validation also enforces arithmetic consistency: `lineTotal = quantity × unitPrice` for every line, `orderTotal = Σ lineTotal`, and the same currency on every line and on the order total. If the snapshot is missing or inconsistent, the attempt is rejected before any Inventory call; nothing is corrected or recalculated, and there is no backfill from current prices.
+- Price changes after order creation or line replacement never rewrite existing order or attempt snapshots. A new attempt after a previous failure copies the same order snapshot unless the buyer explicitly replaces lines, which creates a new order revision.
+- Orders created before the snapshot policy without a complete commercial snapshot are not checkoutable. Recovering them through an explicit line replacement or requiring a new order is a Block 02 policy decision; automatic backfill is forbidden.
 
 ### 3. Reservation request identity (resolves OD-006)
 

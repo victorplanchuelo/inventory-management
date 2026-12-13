@@ -163,11 +163,11 @@ Catalog is desirable but is not a prerequisite for the initial Inventory and Ord
 
 ### FR-16 — Guest Checkout Attempts
 
-Each order may have several checkout attempts over time but only one active. An attempt starts only after atomically reserving all lines (15-minute hold, configurable), snapshots the validated lines/prices/total, and ends as succeeded, failed or expired. A new attempt may start only after the previous finished failed/expired while the order remains active; creating an attempt renews the order inactivity period, reading the order does not.
+Each order may have several checkout attempts over time but only one active. An attempt is created before Inventory is called, in a non-payable state, copying the order's immutable commercial snapshot (lines, unit prices, currency, line totals, total and line revision) without repricing; it becomes usable for payment only after Inventory atomically reserves all lines (15-minute hold, configurable), and ends as succeeded, failed, expired or cancelled. A new attempt may start only after the previous finished failed/expired while the order remains active; creating an attempt renews the order inactivity period, reading the order does not.
 
 ### FR-17 — Product Prices and Commercial Snapshots
 
-Orders owns seeded `product_prices` in the MVP (EUR, minor units; no administration endpoint). Prices are read behind an application contract. Each order line snapshots unit price and currency and the order persists its backend-computed total; client-sent prices/totals are never authoritative, and price changes never rewrite existing snapshots.
+Orders owns seeded `product_prices` in the MVP (EUR, minor units; no administration endpoint). Prices are read behind an application contract. Commercial snapshots are captured only at order creation and at each explicit line replacement: each order line snapshots unit price, currency and line total, and the order persists its backend-computed total. Line totals and the order total must be arithmetically consistent (`lineTotal = quantity × unitPrice`, `orderTotal = Σ lineTotal`, one currency across lines and total). Client-sent prices/totals are never authoritative, and price changes never rewrite existing snapshots. Checkout attempts copy the order's snapshot without repricing, validate completeness, equality and arithmetic consistency, and never read `product_prices`; Payments uses only the attempt's persisted total.
 
 ### FR-18 — Payments (Stripe, Test Mode)
 

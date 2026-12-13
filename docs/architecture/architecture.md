@@ -250,7 +250,7 @@ Form Requests must:
 Task008 implements checkout as a multi-step coordination (ADR 006), not as one transaction spanning contexts:
 
 1. Orders creates the order in `Pending`, snapshotting the buyer, line prices and total.
-2. A checkout attempt snapshots the validated lines/prices/total and requests an atomic batch reservation from Inventory through its application boundary (all lines or none, all failures reported, request identity persisted for safe retries).
+2. Orders creates the checkout attempt in a non-payable state, copying the order's immutable commercial snapshot (lines, unit prices, currency, line totals, total and line revision) without repricing and validating equality and arithmetic consistency (`lineTotal = quantity × unitPrice`, `orderTotal = Σ lineTotal`, one currency across lines and total) before commit; once the attempt is persisted, it requests an atomic batch reservation from Inventory through its application boundary (all lines or none, all failures reported, request identity persisted for safe retries), with no Orders lock held during the call.
 3. Only after a successful reservation does Payments create a Stripe-hosted Checkout Session (outside any transaction, with a persisted idempotency key) for the persisted total.
 4. Orders/Payments verify capture from authoritative provider state (webhooks, retrieval or reconciliation — never the browser redirect). At the 15-minute attempt deadline the Stripe session is explicitly expired; reservations are released idempotently unless capture is verified.
 5. Orders confirms the order only when capture is verified **and** the reservation is still valid, committing the status change, its Outbox record and the buyer-notification intent together.
