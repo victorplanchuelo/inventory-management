@@ -76,7 +76,7 @@ final class AbsenceProofNoLateReservationTest extends MySqlCoordinationTestCase
 		$this->trackReservation($reservationId);
 		$this->trackProbeRequest($requestId);
 
-		$expiresAt = $this->addSeconds($this->connection, 3);
+		$expiresAt = $this->addSeconds($this->connection, 4);
 
 		$this->prepareForFork();
 		$reserver = $this->forkWorker(function (CoordinationWorker $coordination) use (
@@ -132,12 +132,45 @@ final class AbsenceProofNoLateReservationTest extends MySqlCoordinationTestCase
 			$inserted = $this->awaitEvent($reserver, 'request_inserted');
 			$stockWait = $this->awaitLockWait($reserverId, 'inventory_stock_items');
 
-			$deadlineReachedAt = $this->awaitDbAtLeast($this->connection, $expiresAt);
-
+			// B starts the absence read before E. Its FOR SHARE blocks on P's
+			// uncommitted insert, so the wait itself proves the read began in
+			// flight and the row's visibility has not been resolved yet.
 			$this->sendCommand($reader, ['command' => 'read']);
 			$requestWait = $this->awaitLockWait($readerId, 'probe_reservation_requests');
 
-			$releasedAt = $this->dbNow($this->connection);
+			// The waits must belong to these very sessions: P waits for the
+			// transaction A holds, and B waits for P's uncommitted insert.
+			// The blocker transaction is read from the holder's own granted
+			// lock, so a wait on the same table is not enough to pass.
+			$holderTransactionId = $this->grantedTransactionId($holderId, 'inventory_stock_items');
+			$reserverTransactionId = (string) $stockWait['requesting_transaction'];
+
+			$this->assertBlockerIdentity($stockWait, $reserverId, $holderId, $holderTransactionId);
+			$this->assertBlockerIdentity($requestWait, $readerId, $reserverId, $reserverTransactionId);
+
+			self::assertTrue(
+				strcmp($requestWait['first_seen_at'], $expiresAt) < 0,
+				'T2-B requires the absence read to be blocked before E.'
+			);
+
+			$deadlineReachedAt = $this->awaitDbAtLeast($this->connection, $expiresAt);
+
+			// The lock wait must still be the same in-flight read after E.
+			$stockWaitAfterDeadline = $this->lockWait($reserverId, 'inventory_stock_items');
+			$requestWaitAfterDeadline = $this->lockWait($readerId, 'probe_reservation_requests');
+			self::assertNotNull($stockWaitAfterDeadline, 'P must still be waiting for the stock lock after E.');
+			self::assertNotNull($requestWaitAfterDeadline, 'B must still be waiting for the request insert after E.');
+
+			// Same waits, same connections and same transactions: the deadline
+			// crossing did not replace or resolve either wait.
+			$this->assertSameLockWait($stockWait, $stockWaitAfterDeadline);
+			$this->assertSameLockWait($requestWait, $requestWaitAfterDeadline);
+
+			// The holder authorises the release by issuing COMMIT; the instant
+			// at which the waiting sessions acquire the lock is not observable
+			// from this session, so no release instant is claimed.
+			$holderReleaseAuthorizedAt = $this->dbNow($this->connection);
+			$commitRequestedAt = $this->dbNow($this->connection);
 			$this->connection->commit();
 		} catch (Throwable $error) {
 			if ($this->connection->transactionLevel() > 0) {
@@ -159,7 +192,17 @@ final class AbsenceProofNoLateReservationTest extends MySqlCoordinationTestCase
 		self::assertTrue(strcmp($reservation['t_pre'], $expiresAt) < 0);
 		self::assertTrue(strcmp($reservation['t_check'], $expiresAt) >= 0);
 		self::assertSame('DEADLINE_PASSED', $reservation['outcome']);
-		self::assertTrue($absence['found'], 'The reader returned absence while the request insert was in flight.');
+
+		self::assertTrue(strcmp($absence['t0'], $expiresAt) < 0, 'T2-B requires the absence read to start before E.');
+		self::assertTrue(
+			strcmp($absence['t_completed'], $expiresAt) >= 0,
+			'T2-B requires the absence read to finish after E.'
+		);
+		self::assertTrue($absence['found'], 'The reader must see the committed request row, never an absence.');
+		self::assertFalse(
+			$absence['stable'],
+			'A read that started before E and completed after E cannot accredit ABSENT_STABLE.'
+		);
 
 		$request = $this->requestRow($requestId);
 		$stock = $this->stockRow($stockItemId);
@@ -172,20 +215,36 @@ final class AbsenceProofNoLateReservationTest extends MySqlCoordinationTestCase
 		self::assertSame(0, $this->outboxCount($stockItemId));
 		self::assertSame([], $this->requireConnection()->table('probe_checkout_attempts')->get()->all());
 
-		$this->record('scenario', 'B: insert in flight while the stock lock is held');
+		$this->record('scenario', 'B: absence read starts before E and its lock wait crosses E');
 		$this->record('connection_ids', [
 			'holder_a' => $holderId,
 			'reserver_p' => $reserverId,
 			'reader_b' => $readerId,
+			'holder_transaction' => $holderTransactionId,
+			'reserver_transaction' => $reserverTransactionId,
 			'stock_wait_blocking_transaction' => $stockWait['blocking_transaction'],
 			'request_wait_blocking_transaction' => $requestWait['blocking_transaction'],
+		]);
+		$this->record('temporal_order', [
+			't_stock_lock_acquired' => $lockedAt,
+			't_request_inserted' => $inserted['at'],
+			't_read_started' => $absence['t0'],
+			't_request_wait_first_seen' => $requestWait['first_seen_at'],
+			't_deadline' => $expiresAt,
+			't_deadline_reached' => $deadlineReachedAt,
+			'holder_release_authorized_at' => $holderReleaseAuthorizedAt,
+			'commit_requested_at' => $commitRequestedAt,
+			't_read_completed' => $absence['t_completed'],
 		]);
 		$this->record('t_stock_lock_acquired', $lockedAt);
 		$this->record('t_request_inserted', $inserted['at']);
 		$this->record('t_deadline_reached', $deadlineReachedAt);
-		$this->record('t_stock_lock_released', $releasedAt);
+		$this->record('holder_release_authorized_at', $holderReleaseAuthorizedAt);
+		$this->record('commit_requested_at', $commitRequestedAt);
 		$this->record('stock_lock_wait', $stockWait);
 		$this->record('request_insert_lock_wait', $requestWait);
+		$this->record('stock_lock_wait_after_deadline', $stockWaitAfterDeadline);
+		$this->record('request_insert_lock_wait_after_deadline', $requestWaitAfterDeadline);
 		$this->record('reservation_protocol', $reservation);
 		$this->record('absence_read', $absence);
 	}

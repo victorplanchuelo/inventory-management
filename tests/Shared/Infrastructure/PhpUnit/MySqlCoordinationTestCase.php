@@ -41,6 +41,27 @@ abstract class MySqlCoordinationTestCase extends InfrastructureTestCase
 	/** @var array<string, mixed> */
 	protected array $evidence = [];
 
+	/** @var array<string, true> */
+	private array $isolationWitnessesRecorded = [];
+
+	/**
+	 * Initial state of every fixture touched by this test, captured before the
+	 * row is inserted. Cleanup is verified against these values, not only
+	 * against global counters.
+	 *
+	 * @var list<array{table: string, id: string, existed_before: bool, before: array<string, mixed>|null}>
+	 */
+	private array $fixtureLifecycle = [];
+
+	/** @var array<string, int> */
+	private array $baselineCounts = [];
+
+	/** @var array<int, int> */
+	private array $workerConnectionIds = [];
+
+	/** @var list<array<string, mixed>> */
+	private array $cleanupLog = [];
+
 	protected function setUp(): void
 	{
 		parent::setUp();
@@ -59,10 +80,16 @@ abstract class MySqlCoordinationTestCase extends InfrastructureTestCase
 		$this->stockItemIds = [];
 		$this->reservationIds = [];
 		$this->outboxAggregateIds = [];
+		$this->workers = [];
+		$this->isolationWitnessesRecorded = [];
+		$this->fixtureLifecycle = [];
+		$this->baselineCounts = [];
+		$this->workerConnectionIds = [];
+		$this->cleanupLog = [];
 
 		$this->evidenceDirectory = getenv('T1T4_EVIDENCE_DIR') ?: '/tmp/opencode/t1t4-evidence';
 
-		if (!is_dir($this->evidenceDirectory) && !mkdir($this->evidenceDirectory, 0777, true) && !is_dir(
+		if (!is_dir($this->evidenceDirectory) && !mkdir($this->evidenceDirectory, 0700, true) && !is_dir(
 			$this->evidenceDirectory
 		)) {
 			$this->fail('The T1-T4 evidence directory could not be created.');
@@ -70,36 +97,85 @@ abstract class MySqlCoordinationTestCase extends InfrastructureTestCase
 
 		$this->acquireSerialLock();
 
-		$this->evidence = [
-			'test' => $this->name(),
-			'php' => PHP_VERSION,
-			'mysql' => $this->serverInfo($this->connection),
-			'started_at' => gmdate('c'),
-			'isolation_witnesses' => [],
-		];
+		try {
+			$this->evidence = [
+				'test' => $this->name(),
+				'php' => PHP_VERSION,
+				'mysql' => $this->serverInfo($this->connection),
+				'started_at' => gmdate('c'),
+				'isolation_witnesses' => [],
+				'isolation_model' => [
+					'actor_effective_demonstrated' => false,
+					'witness_is_external' => true,
+					'note' => 'The behavioural witness uses independent PDO sessions and proves server semantics only; '
+						. 'it does not prove the effective isolation of the actor connection.',
+				],
+				'actor_isolation_effective_demonstrated' => false,
+			];
 
-		$this->createProbeTables();
+			$this->createProbeTables();
+			$this->baselineCounts = $this->globalCounts();
+			$this->recordIsolationWitnesses();
+		} catch (Throwable $error) {
+			// A setUp failure skips tearDown: drop the probe tables and release
+			// the serial lock here so the next scenario can still start.
+			try {
+				$this->dropProbeTables();
+			} catch (Throwable) {
+				// The initialization failure is the relevant one; keep it.
+			}
+
+			$this->releaseSerialLock();
+
+			throw $error;
+		}
 	}
 
 	protected function tearDown(): void
 	{
+		$cleanupError = null;
+
 		try {
 			$this->terminateWorkers();
+			$this->awaitWorkerConnectionsGone();
 
 			if ($this->connection === null) {
 				$this->connection = DB::connection();
 			}
 
+			// Cleanup must fail fast instead of waiting on a leftover metadata
+			// or row lock held by a killed worker.
+			$this->connection->statement('SET SESSION lock_wait_timeout = 5');
+
 			$this->settleTransaction($this->connection);
 
 			$this->captureFinalState();
-			$this->cleanFixtures();
+			$this->verifyFixturesCleanup();
+			$this->assertNoProbeLocks();
 			$this->dropProbeTables();
+		} catch (Throwable $error) {
+			$cleanupError = $error;
+			$this->evidence['cleanup_error'] = [
+				'class' => $error::class,
+				'message' => $error->getMessage(),
+			];
 		} finally {
+			$this->evidence['cleanup'] = $this->cleanupLog;
 			$this->evidence['finished_at'] = gmdate('c');
-			$this->writeEvidence();
+
+			// Release the lock before writing: a failure to write the evidence
+			// must not leave the serial lock held by this process.
 			$this->releaseSerialLock();
-			parent::tearDown();
+
+			try {
+				$this->writeEvidence();
+			} finally {
+				parent::tearDown();
+			}
+		}
+
+		if ($cleanupError !== null) {
+			throw $cleanupError;
 		}
 	}
 
@@ -187,8 +263,23 @@ abstract class MySqlCoordinationTestCase extends InfrastructureTestCase
 	{
 		$connection = $this->connection ?? DB::connection();
 
-		$connection->statement('DROP TABLE IF EXISTS probe_checkout_attempts');
-		$connection->statement('DROP TABLE IF EXISTS probe_reservation_requests');
+		// A metadata-lock wait must fail fast instead of hanging the battery.
+		$connection->statement('SET SESSION lock_wait_timeout = 5');
+
+		try {
+			$connection->statement('DROP TABLE IF EXISTS probe_checkout_attempts');
+			$connection->statement('DROP TABLE IF EXISTS probe_reservation_requests');
+		} catch (Throwable $error) {
+			$this->cleanupLog[] = [
+				'phase' => 'drop_probe_tables',
+				'ok' => false,
+				'error' => $error::class . ': ' . $error->getMessage(),
+			];
+
+			throw $error;
+		}
+
+		$this->cleanupLog[] = ['phase' => 'drop_probe_tables', 'ok' => true];
 	}
 
 	protected function prepareForFork(): void
@@ -276,6 +367,8 @@ abstract class MySqlCoordinationTestCase extends InfrastructureTestCase
 		if (!is_int($connectionId) || $connectionId <= 0) {
 			$this->fail(sprintf('The coordination worker <%d> reported an invalid connection identifier.', $pid));
 		}
+
+		$this->workerConnectionIds[$pid] = $connectionId;
 
 		return $connectionId;
 	}
@@ -386,9 +479,60 @@ abstract class MySqlCoordinationTestCase extends InfrastructureTestCase
 
 				pcntl_waitpid($pid, $status);
 			}
+
+			$this->cleanupLog[] = [
+				'phase' => 'terminate_worker',
+				'pid' => $pid,
+				'connection_id' => $this->workerConnectionIds[$pid] ?? null,
+				'killed' => $waited === 0,
+				'ok' => true,
+			];
 		}
 
 		$this->workers = [];
+	}
+
+	/**
+	 * A killed worker keeps its MySQL session until the socket is torn down. The
+	 * battery must not DROP the probe tables while one of those sessions still
+	 * holds a metadata or row lock, so the parent waits for them to disappear.
+	 */
+	private function awaitWorkerConnectionsGone(): void
+	{
+		if ($this->workerConnectionIds === []) {
+			return;
+		}
+
+		$ids = array_values(array_unique($this->workerConnectionIds));
+		$deadline = microtime(true) + 5.0;
+
+		do {
+			$remaining = $this->requireConnection()->select(
+				'SELECT PROCESSLIST_ID AS id FROM performance_schema.threads WHERE PROCESSLIST_ID IN ('
+				. implode(',', array_fill(0, count($ids), '?'))
+				. ')',
+				$ids
+			);
+
+			if ($remaining === []) {
+				$this->cleanupLog[] = ['phase' => 'worker_connections_gone', 'connection_ids' => $ids, 'ok' => true];
+
+				return;
+			}
+
+			usleep(10000);
+		} while (microtime(true) < $deadline);
+
+		$this->cleanupLog[] = [
+			'phase' => 'worker_connections_gone',
+			'connection_ids' => $ids,
+			'ok' => false,
+		];
+
+		throw new RuntimeException(sprintf(
+			'The worker connections <%s> did not disappear before the cleanup barrier.',
+			implode(', ', array_map(static fn (int $id): string => (string) $id, $ids))
+		));
 	}
 
 	/**
@@ -472,6 +616,17 @@ abstract class MySqlCoordinationTestCase extends InfrastructureTestCase
 	}
 
 	/**
+	 * Behavioural witness executed once per scenario and per isolation level.
+	 * It uses independent PDO sessions, so it proves server semantics only: it
+	 * does not prove the effective isolation of the actor connection.
+	 */
+	private function recordIsolationWitnesses(): void
+	{
+		$this->assertEffectiveIsolation('READ COMMITTED');
+		$this->assertEffectiveIsolation('REPEATABLE READ');
+	}
+
+	/**
 	 * Proves the effective isolation of the next transaction behaviourally. The
 	 * session variable @@transaction_isolation does not reflect SET TRANSACTION.
 	 */
@@ -479,6 +634,10 @@ abstract class MySqlCoordinationTestCase extends InfrastructureTestCase
 	{
 		if (!in_array($expected, ['READ COMMITTED', 'REPEATABLE READ'], true)) {
 			$this->fail('Unsupported isolation expectation.');
+		}
+
+		if (isset($this->isolationWitnessesRecorded[$expected])) {
+			return;
 		}
 
 		$config = config('database.connections.mysql');
@@ -493,19 +652,38 @@ abstract class MySqlCoordinationTestCase extends InfrastructureTestCase
 		$witness = new PDO($dsn, (string) $config['username'], (string) $config['password'], $options);
 		$writer = new PDO($dsn, (string) $config['username'], (string) $config['password'], $options);
 		$id = UuidMother::create();
+		$statements = [];
 
 		try {
-			$witness->exec(sprintf('SET TRANSACTION ISOLATION LEVEL %s', $expected));
+			$sessionStatement = $witness->query('SELECT @@transaction_isolation');
+			$sessionIsolation = $sessionStatement === false ? 'unknown' : (string) $sessionStatement->fetchColumn();
+			$statements[] = 'SELECT @@transaction_isolation';
+
+			$setTransaction = sprintf('SET TRANSACTION ISOLATION LEVEL %s', $expected);
+			$witness->exec($setTransaction);
+			$statements[] = $setTransaction;
+
 			$witness->beginTransaction();
+			$statements[] = 'BEGIN';
 
 			$before = $this->pdoCount($witness, $id);
+			$statements[] = 'SELECT COUNT(*) FROM probe_reservation_requests WHERE id = ?';
+
 			$writer->prepare(
 				'INSERT INTO probe_reservation_requests (id, expires_at, outcome, created_at) '
 				. 'VALUES (?, UTC_TIMESTAMP() + INTERVAL 60 SECOND, NULL, UTC_TIMESTAMP())'
 			)->execute([$id]);
+			$statements[] = 'INSERT probe_reservation_requests (independent autocommit session)';
+
 			$after = $this->pdoCount($witness, $id);
+			$statements[] = 'SELECT COUNT(*) FROM probe_reservation_requests WHERE id = ?';
+
+			$observedAt = $this->dbNow($this->requireConnection());
+			$connectionStatement = $witness->query('SELECT CONNECTION_ID()');
+			$witnessConnectionId = $connectionStatement === false ? 0 : (int) $connectionStatement->fetchColumn();
 
 			$witness->rollBack();
+			$statements[] = 'ROLLBACK';
 
 			$expectedAfter = $expected === 'READ COMMITTED' ? 1 : 0;
 
@@ -517,11 +695,21 @@ abstract class MySqlCoordinationTestCase extends InfrastructureTestCase
 			);
 
 			$this->evidence['isolation_witnesses'][] = [
+				'kind' => 'external_pdo_session',
+				'scope' => 'server_semantics',
+				'proves' => sprintf('the server honours SET TRANSACTION ISOLATION LEVEL %s on independent sessions', $expected),
+				'does_not_prove' => 'the effective isolation of the actor connection',
 				'expected' => $expected,
 				'before' => $before,
 				'after' => $after,
 				'effective' => $expectedAfter === $after ? $expected : 'UNEXPECTED',
+				'witness_connection_id' => $witnessConnectionId,
+				'session_reported_isolation' => $sessionIsolation,
+				'observed_at' => $observedAt,
+				'statements' => $statements,
 			];
+
+			$this->isolationWitnessesRecorded[$expected] = true;
 		} finally {
 			if ($witness->inTransaction()) {
 				$witness->rollBack();
@@ -620,6 +808,7 @@ abstract class MySqlCoordinationTestCase extends InfrastructureTestCase
 			'SELECT rt.PROCESSLIST_ID AS requesting_connection, '
 			. 'w.REQUESTING_ENGINE_TRANSACTION_ID AS requesting_transaction, '
 			. 'w.BLOCKING_ENGINE_TRANSACTION_ID AS blocking_transaction, '
+			. 'bt.PROCESSLIST_ID AS blocking_connection, '
 			. 'rl.ENGINE_TRANSACTION_ID AS requesting_lock_transaction, '
 			. 'bl.ENGINE_TRANSACTION_ID AS blocking_lock_transaction, '
 			. 'rl.OBJECT_SCHEMA AS object_schema, '
@@ -633,6 +822,7 @@ abstract class MySqlCoordinationTestCase extends InfrastructureTestCase
 			. 'JOIN performance_schema.data_locks rl ON rl.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID '
 			. 'JOIN performance_schema.data_locks bl ON bl.ENGINE_LOCK_ID = w.BLOCKING_ENGINE_LOCK_ID '
 			. 'JOIN performance_schema.threads rt ON rt.THREAD_ID = w.REQUESTING_THREAD_ID '
+			. 'LEFT JOIN performance_schema.threads bt ON bt.THREAD_ID = bl.THREAD_ID '
 			. 'WHERE rt.PROCESSLIST_ID = ? '
 			. 'AND rl.OBJECT_SCHEMA = DATABASE() '
 			. 'AND rl.OBJECT_NAME = ? '
@@ -799,22 +989,44 @@ abstract class MySqlCoordinationTestCase extends InfrastructureTestCase
 
 	protected function trackProbeRequest(string $id): void
 	{
+		$this->registerFixture('probe_reservation_requests', $id);
 		$this->probeRequestIds[] = $id;
 	}
 
 	protected function trackProbeAttempt(string $id): void
 	{
+		$this->registerFixture('probe_checkout_attempts', $id);
 		$this->probeAttemptIds[] = $id;
 	}
 
 	protected function trackStockItem(string $id): void
 	{
+		$this->registerFixture('inventory_stock_items', $id);
 		$this->stockItemIds[] = $id;
 	}
 
 	protected function trackReservation(string $id): void
 	{
+		$this->registerFixture('inventory_stock_reservations', $id);
 		$this->reservationIds[] = $id;
+	}
+
+	private function registerFixture(string $table, string $id): void
+	{
+		foreach ($this->fixtureLifecycle as $fixture) {
+			if ($fixture['table'] === $table && $fixture['id'] === $id) {
+				return;
+			}
+		}
+
+		$row = $this->requireConnection()->table($table)->where('id', $id)->first();
+
+		$this->fixtureLifecycle[] = [
+			'table' => $table,
+			'id' => $id,
+			'existed_before' => $row !== null,
+			'before' => $row === null ? null : (array) $row,
+		];
 	}
 
 	protected function trackOutbox(string $aggregateId): void
@@ -908,6 +1120,82 @@ abstract class MySqlCoordinationTestCase extends InfrastructureTestCase
 			if ($connection->transactionLevel() > 0) {
 				$connection->rollBack();
 			}
+
+			throw $error;
+		}
+	}
+
+	/**
+	 * Reference implementation of the Orders-side post-lock `decision_time`
+	 * protocol (Block 01 §2.4, B42/B49). It is test-only.
+	 *
+	 * Order: BEGIN, SELECT ... FOR UPDATE (this is where the waiter blocks),
+	 * post-lock clock observation, independent decision_time read, conditional
+	 * UPDATE with the pre-fork guards and `reservation_deadline <= decision_time`,
+	 * COMMIT. The UPDATE never evaluates UTC_TIMESTAMP().
+	 *
+	 * @param array{status: string, reservation_state: string, closing_reason: string|null, lease_token: string, reservation_deadline: string} $expected
+	 * @return array<string, mixed>
+	 */
+	protected function runExpiredGuardProtocol(
+		Connection $connection,
+		string $attemptId,
+		array $expected,
+		string $targetState,
+		?string $targetReleaseReason
+	): array {
+		$this->setLockWaitTimeout($connection, 30);
+		$connection->beginTransaction();
+
+		$guardSql = 'UPDATE probe_checkout_attempts SET status = ?, reservation_state = ?, closing_reason = ?, '
+			. 'reservation_release_reason = ?, reservation_resolved_at = ?, updated_at = ? '
+			. 'WHERE id = ? AND status = ? AND reservation_state = ? AND closing_reason <=> ? '
+			. 'AND lease_token = ? AND reservation_deadline <= ?';
+
+		try {
+			$locked = $connection->selectOne(
+				'SELECT id, status, reservation_state, closing_reason, reservation_release_reason, '
+				. 'reservation_deadline, reservation_resolved_at, lease_token, updated_at '
+				. 'FROM probe_checkout_attempts WHERE id = ? FOR UPDATE',
+				[$attemptId]
+			);
+
+			// First statement after the lock returns: evidence only. It is an
+			// upper bound of the acquisition instant, not that instant.
+			$postLockObservedAt = $this->dbNow($connection);
+
+			// Independent decision read; this is the only clock that decides.
+			$decisionTime = $this->dbNow($connection);
+
+			$rowsAffected = $connection->update($guardSql, [
+				'Expired',
+				$targetState,
+				'deadline',
+				$targetReleaseReason,
+				$decisionTime,
+				$decisionTime,
+				$attemptId,
+				$expected['status'],
+				$expected['reservation_state'],
+				$expected['closing_reason'],
+				$expected['lease_token'],
+				$decisionTime,
+			]);
+
+			$connection->commit();
+
+			return [
+				'post_lock_observed_at' => $postLockObservedAt,
+				'decision_time' => $decisionTime,
+				'rows_affected' => $rowsAffected,
+				'guard_sql' => $guardSql,
+				'expected_guards' => $expected,
+				'locked_row_before' => $locked === null ? null : (array) $locked,
+				'target_state' => $targetState,
+				'target_release_reason' => $targetReleaseReason,
+			];
+		} catch (Throwable $error) {
+			$this->settleTransaction($connection);
 
 			throw $error;
 		}
@@ -1052,6 +1340,290 @@ abstract class MySqlCoordinationTestCase extends InfrastructureTestCase
 		}
 	}
 
+	/**
+	 * Deletes the tracked fixtures and verifies the restoration per row, not
+	 * only through global counters.
+	 */
+	private function verifyFixturesCleanup(): void
+	{
+		$connection = $this->requireConnection();
+		$countsBeforeCleanup = $this->globalCounts();
+
+		$this->cleanFixtures();
+
+		$countsAfterCleanup = $this->globalCounts();
+		$entries = [];
+		$restored = true;
+
+		foreach ($this->fixtureLifecycle as $fixture) {
+			$row = $connection->table($fixture['table'])->where('id', $fixture['id'])->first();
+			$row = $row === null ? null : (array) $row;
+			$ok = $fixture['existed_before'] ? $row === $fixture['before'] : $row === null;
+
+			$entries[] = [
+				'table' => $fixture['table'],
+				'id' => $fixture['id'],
+				'existed_before' => $fixture['existed_before'],
+				'restored' => $ok,
+				'after' => $row,
+			];
+
+			$restored = $restored && $ok;
+		}
+
+		$countsRestored = $countsAfterCleanup === $this->baselineCounts;
+
+		$this->evidence['fixtures'] = [
+			'restored' => $restored,
+			'entries' => $entries,
+		];
+
+		$this->evidence['counts'] = [
+			'baseline' => $this->baselineCounts,
+			'before_cleanup' => $countsBeforeCleanup,
+			'after_cleanup' => $countsAfterCleanup,
+			'restored' => $countsRestored,
+		];
+
+		$this->cleanupLog[] = [
+			'phase' => 'fixtures',
+			'ok' => $restored && $countsRestored,
+			'restored_rows' => $restored,
+			'restored_counts' => $countsRestored,
+		];
+
+		if (!$restored) {
+			throw new RuntimeException('The tracked fixtures were not restored to their initial state.');
+		}
+
+		if (!$countsRestored) {
+			throw new RuntimeException(sprintf(
+				'The global counts were not restored: baseline <%s>, after cleanup <%s>.',
+				json_encode($this->baselineCounts, JSON_THROW_ON_ERROR),
+				json_encode($countsAfterCleanup, JSON_THROW_ON_ERROR)
+			));
+		}
+	}
+
+	/**
+	 * @return array<string, int>
+	 */
+	private function globalCounts(): array
+	{
+		$connection = $this->requireConnection();
+
+		return [
+			'inventory_stock_items' => (int) $connection->table('inventory_stock_items')->count(),
+			'inventory_stock_reservations' => (int) $connection->table('inventory_stock_reservations')->count(),
+			'outbox' => (int) $connection->table('outbox')->count(),
+		];
+	}
+
+	/**
+	 * @return list<array{processlist_id: int, user: string}>
+	 */
+	private function probeLocks(): array
+	{
+		$rows = $this->requireConnection()->select(
+			'SELECT DISTINCT t.PROCESSLIST_ID AS processlist_id, t.PROCESSLIST_USER AS user '
+			. 'FROM performance_schema.data_locks l '
+			. 'JOIN performance_schema.threads t ON t.THREAD_ID = l.THREAD_ID '
+			. 'WHERE l.OBJECT_SCHEMA = DATABASE() '
+			. "AND l.OBJECT_NAME IN ('probe_reservation_requests', 'probe_checkout_attempts')"
+		);
+
+		return array_map(static fn (object $row): array => [
+			'processlist_id' => (int) $row->processlist_id,
+			'user' => (string) $row->user,
+		], $rows);
+	}
+
+	/**
+	 * No probe lock may survive the test. Locks held by a connection registered
+	 * by this test are killed after checking user and ownership; any other lock
+	 * aborts the cleanup instead of being killed blindly.
+	 */
+	private function assertNoProbeLocks(): void
+	{
+		$deadline = microtime(true) + 5.0;
+
+		do {
+			$locks = $this->probeLocks();
+
+			if ($locks === []) {
+				$this->cleanupLog[] = ['phase' => 'probe_locks', 'ok' => true];
+
+				return;
+			}
+
+			$foreign = array_values(array_filter(
+				$locks,
+				fn (array $lock): bool => !in_array($lock['processlist_id'], $this->workerConnectionIds, true)
+			));
+
+			if ($foreign !== []) {
+				$this->cleanupLog[] = ['phase' => 'probe_locks', 'ok' => false, 'foreign' => $foreign];
+
+				throw new RuntimeException(sprintf(
+					'Residual probe locks are held by unregistered connections: %s.',
+					json_encode($foreign, JSON_THROW_ON_ERROR)
+				));
+			}
+
+			$this->killRegisteredWorkerLocks($locks);
+			usleep(10000);
+		} while (microtime(true) < $deadline);
+
+		$this->cleanupLog[] = ['phase' => 'probe_locks', 'ok' => false, 'locks' => $this->probeLocks()];
+
+		throw new RuntimeException('The probe tables are still locked after the cleanup barrier.');
+	}
+
+	/**
+	 * @param list<array{processlist_id: int, user: string}> $locks
+	 */
+	private function killRegisteredWorkerLocks(array $locks): void
+	{
+		$row = $this->requireConnection()->selectOne("SELECT SUBSTRING_INDEX(CURRENT_USER(), '@', 1) AS user");
+		$expectedUser = $row === null ? null : (string) $row->user;
+
+		foreach ($locks as $lock) {
+			if (!in_array($lock['processlist_id'], $this->workerConnectionIds, true)) {
+				throw new RuntimeException(sprintf(
+					'Refusing to kill connection <%d>: it does not belong to a worker of this test.',
+					$lock['processlist_id']
+				));
+			}
+
+			if ($expectedUser === null || $lock['user'] !== $expectedUser) {
+				throw new RuntimeException(sprintf(
+					'Refusing to kill connection <%d>: unexpected user <%s>.',
+					$lock['processlist_id'],
+					$lock['user']
+				));
+			}
+
+			$this->requireConnection()->statement('KILL CONNECTION ' . $lock['processlist_id']);
+
+			$this->cleanupLog[] = [
+				'phase' => 'kill_worker_connection',
+				'connection_id' => $lock['processlist_id'],
+				'ok' => true,
+			];
+		}
+	}
+
+	/**
+	 * InnoDB transaction identifier of the granted record lock that the given
+	 * session holds on the given probe table. The testing user is not granted
+	 * the PROCESS privilege, so information_schema.innodb_trx cannot be used;
+	 * the lock itself is the only available attribution source. A missing row
+	 * means the connection does not own a granted lock there, never that the
+	 * blocker identity is unknown.
+	 */
+	protected function grantedTransactionId(int $connectionId, string $table): string
+	{
+		$row = $this->requireConnection()->selectOne(
+			'SELECT DISTINCT l.ENGINE_TRANSACTION_ID AS transaction_id '
+			. 'FROM performance_schema.data_locks l '
+			. 'JOIN performance_schema.threads t ON t.THREAD_ID = l.THREAD_ID '
+			. 'WHERE t.PROCESSLIST_ID = ? '
+			. 'AND l.OBJECT_SCHEMA = DATABASE() '
+			. 'AND l.OBJECT_NAME = ? '
+			. "AND l.LOCK_TYPE = 'RECORD' "
+			. "AND l.LOCK_STATUS = 'GRANTED' "
+			. 'LIMIT 1',
+			[$connectionId, $table]
+		);
+
+		$transactionId = $row->transaction_id ?? null;
+
+		if (!is_string($transactionId) && !is_int($transactionId)) {
+			throw new RuntimeException(sprintf(
+				'The connection <%d> holds no granted record lock on %s.',
+				$connectionId,
+				$table
+			));
+		}
+
+		return (string) $transactionId;
+	}
+
+	/**
+	 * Proves that an observed wait belongs to the expected requesting session
+	 * and that it is blocked by the expected holder, not merely to a wait on
+	 * the same table.
+	 *
+	 * The holder transaction, resolved from the holder's own granted lock, is
+	 * the authoritative identity: MySQL 8.0.32 can report the requesting
+	 * thread as the blocking thread, so a server-attributed blocking
+	 * connection is only accepted when it names the holder; the documented
+	 * misattribution and a null attribution fall back to the transaction id.
+	 * Any other connection is rejected.
+	 *
+	 * @param array<string, mixed> $wait
+	 */
+	protected function assertBlockerIdentity(
+		array $wait,
+		int $requestingConnectionId,
+		int $blockingConnectionId,
+		string $blockingTransactionId
+	): void {
+		self::assertSame(
+			$requestingConnectionId,
+			(int) ($wait['requesting_connection'] ?? 0),
+			'The observed wait does not belong to the expected requesting connection.'
+		);
+
+		$reportedBlockingConnection = $wait['blocking_connection'] ?? null;
+
+		if ($reportedBlockingConnection !== null && (int) $reportedBlockingConnection !== $requestingConnectionId) {
+			self::assertSame(
+				$blockingConnectionId,
+				(int) $reportedBlockingConnection,
+				'The observed wait is blocked by a connection that is not the expected holder.'
+			);
+		}
+
+		self::assertNotSame(
+			(string) ($wait['requesting_transaction'] ?? ''),
+			(string) ($wait['blocking_transaction'] ?? ''),
+			'A lock wait cannot be blocked by its own transaction.'
+		);
+		self::assertSame(
+			$blockingTransactionId,
+			(string) ($wait['blocking_transaction'] ?? ''),
+			'The observed wait is not blocked by the expected holder transaction.'
+		);
+		self::assertSame(
+			(string) ($wait['blocking_transaction'] ?? ''),
+			(string) ($wait['blocking_lock_transaction'] ?? ''),
+			'The blocking transaction does not match the transaction of the blocking engine lock.'
+		);
+	}
+
+	/**
+	 * The same wait must still be the one observed before the deadline.
+	 *
+	 * @param array<string, mixed> $before
+	 * @param array<string, mixed> $after
+	 */
+	protected function assertSameLockWait(array $before, array $after): void
+	{
+		foreach ([
+			'requesting_connection',
+			'requesting_transaction',
+			'blocking_transaction',
+			'blocking_lock_transaction',
+		] as $field) {
+			self::assertSame(
+				(string) ($before[$field] ?? ''),
+				(string) ($after[$field] ?? ''),
+				sprintf('The lock wait field <%s> changed while the wait was crossing the deadline.', $field)
+			);
+		}
+	}
+
 	private function writeEvidence(): void
 	{
 		if ($this->evidenceDirectory === null) {
@@ -1060,14 +1632,38 @@ abstract class MySqlCoordinationTestCase extends InfrastructureTestCase
 
 		$name = preg_replace('/[^A-Za-z0-9_-]+/', '_', $this->name()) ?? 'evidence';
 		$path = $this->evidenceDirectory . '/' . $name . '.json';
+		$encoded = json_encode($this->evidence, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . PHP_EOL;
 
-		try {
-			$encoded = json_encode($this->evidence, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-		} catch (Throwable) {
-			return;
+		// Exclusive creation: the evidence file must not already exist, and no
+		// concurrent writer may replace it between a check and the write.
+		$handle = @fopen($path, 'x');
+
+		if ($handle === false) {
+			throw new RuntimeException(sprintf(
+				'The evidence file could not be created exclusively (it may already exist): %s.',
+				$path
+			));
 		}
 
-		@file_put_contents($path, $encoded . PHP_EOL);
+		try {
+			$remaining = $encoded;
+
+			while ($remaining !== '') {
+				$written = @fwrite($handle, $remaining);
+
+				if ($written === false || $written === 0) {
+					throw new RuntimeException(sprintf('The evidence file could not be written: %s.', $path));
+				}
+
+				$remaining = substr($remaining, $written);
+			}
+
+			if (!fflush($handle)) {
+				throw new RuntimeException(sprintf('The evidence file could not be flushed: %s.', $path));
+			}
+		} finally {
+			fclose($handle);
+		}
 	}
 
 	protected function requireConnection(): Connection
