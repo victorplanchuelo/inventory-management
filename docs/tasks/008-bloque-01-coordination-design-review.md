@@ -1,20 +1,36 @@
 # Task008 — Bloque 01: revisión del diseño de coordinación checkout ↔ reserva
 
-> **Estado:** propuesta de diseño v13, pendiente de revisión y aprobación.
-> **No implementada.** No modifica código, esquema, dependencias ni datos. No ejecuta pruebas, operaciones de base de datos, commits ni despliegues.
-> **Sustituye** a la v12 e incorpora la resolución de B47-B-1 (opción 1), además de las decisiones ya aprobadas B46, B47-B, B50-A y B51. Conserva la arquitectura y las resoluciones B22–B45 y B48–B50.
+> **Estado:** propuesta de diseño v14, pendiente de revisión y aprobación.
+> **No implementada.** No modifica código, esquema, dependencias ni datos. Esta revisión correctiva no ejecuta pruebas, operaciones de base de datos, commits ni despliegues. Las sondas SQL de T1–T4a se ejecutaron en una fase separada y se clasifican en este documento como evidencia experimental del diseño, no como pruebas de integración de la aplicación.
+> **Sustituye** a la v13 e incorpora la revisión de B42/B49: protocolo de `decision_time` post-lock para `Expired` y nuevas expectativas de T4b. Conserva la arquitectura, las decisiones ya aprobadas B46, B47-B, B47-B-1, B50-A y B51, y las resoluciones B22–B45 y B48–B50.
 > **Alcance:** coordinación entre Orders e Inventory en el inicio del checkout. Sin Payments, reembolsos, tokens ni notificaciones. El bloque 01 **no habilita checkout real** (B47-B).
 
 ---
 
 ## 0. Resumen
 
-**v13 (esta revisión).** Resuelve la frontera del snapshot comercial sin cambiar la arquitectura de la v12:
+**v14 (esta revisión).** Corrige la semántica temporal de `Expired` sin cambiar la arquitectura de la v13:
+
+1. **B42 — guarda atómica con `decision_time` post-lock.** La transición a `Expired` abre transacción, adquiere el lock exclusivo de la fila del intento (`SELECT ... FOR UPDATE`), mantiene el lock, lee `SELECT UTC_TIMESTAMP(6)` en una sentencia **independiente y posterior** al lock y usa ese instante como `decision_time`. El `UPDATE` que escribe el terminal conserva `reservation_deadline <= :decision_time` junto con las guardas de tuple y lease. No se usa `UTC_TIMESTAMP()` dentro del `UPDATE` para decidir el deadline ni se calcula `decision_time` antes de esperar el lock.
+2. **B49 — semántica temporal por contexto.** `UTC_TIMESTAMP()` sigue fijándose al inicio de la sentencia. En Inventory (P) la comprobación sigue siendo una sentencia posterior a los locks. En Orders, la sentencia que puede esperar es el `SELECT ... FOR UPDATE`; el reloj se lee después, en otra sentencia, y el `UPDATE` ya no espera la fila porque la mantiene bloqueada. Así desaparece la limitación de «inicio de sentencia» para la guarda de `Expired`.
+3. **T4b — expectativas corregidas.** Si la transición espera el lock más allá de `E`, la **primera** transición posterior al lock debe detectar el deadline y escribir `Expired` (1 fila), tanto desde `AwaitingPayment + Pending` como desde `Releasing + ReleasePending`. Se añaden controles negativos: si el status, el lease, `reservation_state` o `closing_reason` ya no coinciden, el `UPDATE` afecta 0 filas y no hay terminal. La prueba sigue **NO EJECUTADA**.
+4. **Sin cambios en B37, B38, B41, B48, B50-A, B51 ni en el alcance de T1–T4a.** La autoridad del reloj de Orders, la ausencia estable, el orden de `t0`, el riesgo de failover y las alertas conservan su significado. T4a sigue acreditando experimentalmente la comprobación de P después de los locks y no se modifica.
+5. **Matrices actualizadas.** Se actualizan decisión, riesgos, invariantes, pruebas y trazabilidad para reflejar el protocolo post-lock y las nuevas expectativas de T4b.
+
+**Clasificación de evidencia de esta revisión.** No se mezclan tres categorías distintas:
+
+- **Prueba diseñada, no ejecutada:** existe protocolo y aserciones, pero no resultados. Es el caso de **T4b**.
+- **Sonda SQL ejecutada:** se probó MySQL/InnoDB con conexiones independientes, bloqueos y esperas reales y tablas `probe_*`, mediante SQL directo. Es el caso de **T1–T4a**. Acredita el comportamiento experimental del protocolo de diseño, pero **no** acredita la aplicación, sus adaptadores, el mapeo de errores a `UNKNOWN` ni los criterios de aceptación funcionales.
+- **Prueba de integración de aplicación:** se valida el comportamiento a través de los componentes reales. **No existe todavía** para este bloque.
+
+Las referencias históricas de las bases v8–v13 a «T1–T4 NO EJECUTADAS» describen el estado de esas versiones, no el de la v14. T1–T4a constan como sondas SQL ejecutadas y T4b como **NO EJECUTADA**; ninguna de las dos categorías aprueba el Bloque 01.
+
+**Base de la v13, sin cambios de arquitectura.** Resuelve la frontera del snapshot comercial sin cambiar la arquitectura de la v12:
 
 1. **B47-B-1 — opción 1 aprobada.** Orders captura el snapshot comercial al crear el pedido y en cada reemplazo explícito de líneas; el intento copia líneas, precios, moneda, totales y `lineRevision` sin leer `product_prices` ni repreciar. La copia se valida antes del `COMMIT`; si falta o no cuadra, se aborta antes de llamar a Inventory. Hay una sola fuente de captura y la copia del intento es un registro derivado e inmutable.
 2. **Contradicciones documentales corregidas.** FR-16 se alinea con attempt-first y con la copia; FR-17 y AC-32 se precisan; `architecture.md`, ADR 006, `guest-checkout-and-payments.md` y `domain-model.md` distinguen captura de copia; se añade AC-40.
 3. **Riesgos conservados como pendientes.** Se acepta que un pedido pueda conservar un precio anterior si se encadenan intentos; no se introduce edad máxima ni revalidación automática. Los pedidos antiguos sin snapshot no son checkoutables y su recuperación (reemplazo explícito o pedido nuevo) queda para Block 02; el backfill automático sigue prohibido.
-4. **Sin cambios en B46, B50-A, B51 ni T1–T4.** B46 sigue aprobada pero no implementada; T1–T4 siguen **NO EJECUTADAS**; la plataforma de muestras/deduplicación de alertas sigue pendiente. Los drills de failover/reloj siguen siendo operativos.
+4. **Sin cambios en B46, B50-A, B51 ni T1–T4.** B46 sigue aprobada pero no implementada; en v13 T1–T4 seguían **NO EJECUTADAS**; la plataforma de muestras/deduplicación de alertas sigue pendiente. Los drills de failover/reloj siguen siendo operativos.
 5. **Matrices actualizadas.** Se actualizan decisión, riesgos, invariantes, pruebas y trazabilidad para reflejar B47-B-1 y sus criterios de aceptación.
 
 **Base de la v12, sin cambios de arquitectura:**
@@ -23,18 +39,18 @@
 2. **B46 — `reason` en `inventory.stock_released` v1 (aprobado).** Campo opcional en el esquema v1, **obligatorio en todo evento nuevo**, con valor `effectiveReleaseReason`; la ausencia en eventos históricos significa «desconocido» y no se infiere. `release_reason` se persiste antes de construir y publicar el evento. No se crea un evento de expiración separado. Se detallan los cambios en `ReservationReleasedDomainEvent`, `toPrimitives()`, `fromPrimitives()`, mapper, contrato, consumidor, migración y pruebas.
 3. **B47-B — checkout deshabilitado hasta el bloque 02 (aprobado).** El bloque 01 no habilita checkout real ni permite intentos comerciales utilizables sin snapshot. El bloque 02 garantiza el snapshot comercial completo en la creación inicial del intento —copiado del snapshot del pedido y validado antes del `COMMIT`—, con líneas/producto, cantidad, precio unitario, moneda y totales de línea/pedido. Prohibido el backfill con precios actuales. Se documentan la dependencia, el criterio de habilitación y el punto de control; no se inventa un feature flag. La v13 resuelve B47-B-1 con la opción 1.
 4. **Alertas de estancamiento (aprobado).** Se separan tres señales: `stale` (ausencia de progreso entre observaciones sucesivas), `warning` (`reservation_deadline + 5 min`) y `critical` (`reservation_deadline + 15 min`). `warning` y `critical` son independientes de `updated_at` y de `stale`; no terminalizan, no liberan reservas y no sustituyen E-A/E-B. `updated_at` solo cambia por estado/evidencia relevante, no por claims, lease o backoff. No se cambia la semántica de `reservation_attempt_count`, no se añaden contadores y no se crea tabla de muestras; la comparación y la deduplicación viven en la monitorización externa.
-5. **T1–T4 especificadas, NO EJECUTADAS.** La especificación completa (objetivo, setup, conexiones, pasos, observaciones, aserciones, criterio de fallo y plan B) está en §2.2.1. Siguen siendo condición técnica de aprobación de la garantía de ausencia estable y de la semántica temporal. No se declaran superadas.
+5. **T1–T4 quedaron especificadas y NO EJECUTADAS en v12.** La especificación completa (objetivo, setup, conexiones, pasos, observaciones, aserciones, criterio de fallo y procedimiento si T1 falla) está en §2.2.1. Siguen siendo condición técnica de aprobación de la garantía de ausencia estable y de la semántica temporal. En v14, T1–T4a se registran como sondas SQL ejecutadas y T4b como **NO EJECUTADA**.
 
 **Base de la v11, sin cambios de arquitectura:**
 
 1. **B48 — orden temporal de la ausencia.** `t0` se captura **antes** del `SELECT ... FOR SHARE`; capturarlo después permite que una petición válida insertada entre la lectura y la comprobación del reloj produzca un `ABSENT_STABLE` falso. La v10 no fijaba ese orden y queda corregida.
-2. **B49 — semántica de `UTC_TIMESTAMP()` y locks.** MySQL fija el valor de `UTC_TIMESTAMP()` una vez al inicio de la sentencia. La comprobación de reserva es una sentencia posterior a los locks; la guarda de `Expired` puede esperar un lock y usar la hora de inicio, lo que la hace conservadora: 0 filas y reintento, nunca un terminal prematuro.
+2. **B49 — semántica de `UTC_TIMESTAMP()` y locks.** MySQL fija el valor de `UTC_TIMESTAMP()` una vez al inicio de la sentencia. La comprobación de reserva de Inventory es una sentencia posterior a los locks. Para `Expired`, la v14 sustituye la lectura de reloj dentro de la sentencia que espera por un `decision_time` leído tras adquirir el lock de la fila; el predicado de deadline permanece en el `UPDATE`. `SYSDATE()` sigue prohibido.
 3. **B50 — reloj de pared y failover.** Se registra que `UTC_TIMESTAMP()` no es monótono y que un ajuste hacia atrás o un failover con reloj distinto puede invalidar la evidencia de ausencia. La v12 acepta este riesgo como supuesto operativo (B50-A) y documenta su alcance real; no lo convierte en garantía.
 
 **Base de la v10, sin cambios de arquitectura:**
 
 1. **B41 — ausencia estable y cancelación temprana.** Se demuestra que `Cancelled + None` puede escribirse antes del deadline de Orders cuando Inventory ya acreditó `ABSENT_STABLE`, sin riesgo de hold tardío: toda reserva inserta primero la petición, bloquea stock y comprueba su propio reloj después; la lectura de ausencia bloqueante impide que una inserción en vuelo se escape. La matriz de 11 escenarios fija qué operación y terminal permite cada evidencia.
-2. **B42 — guarda atómica de `Expired`.** La comprobación `reservation_deadline <= UTC_TIMESTAMP()` forma parte del mismo `UPDATE` que escribe `Expired`, tanto en HTTP como en worker; una comprobación previa no basta. Si la guarda afecta 0 filas, no hay terminal y se reintenta.
+2. **B42 — guarda atómica de `Expired`.** La comprobación `reservation_deadline <= :decision_time` forma parte del mismo `UPDATE` que escribe `Expired`, tanto en HTTP como en worker; `decision_time` se captura después de adquirir el lock de la fila del intento y antes del `UPDATE`, en la misma transacción. Una comprobación previa, un valor calculado antes del lock o `UTC_TIMESTAMP()` dentro del `UPDATE` no sustituyen la guarda. Si la guarda afecta 0 filas, no hay terminal y se reintenta.
 3. **B43 — contrato público `status`/`reservationState`.** Se separan explícitamente el estado del intento y el estado de coordinación de la reserva; `awaiting_payment + active` es válido y no se exponen `reservation_blocker`, `originalReleaseReason` ni `closingReason`.
 4. **B44 — cancelación con incidencia.** La cancelación prevalece sobre una liberación por incidencia: `Cancelled + Released` conserva `originalReleaseReason=incident` para auditoría y métrica, sin convertirse en `Failed`.
 5. **B45 — operativa de estancamiento.** Se concretan consulta, detección de worker parado, error persistente de Inventory, lock prolongado, datos del operador, acciones permitidas/prohibidas, registro y verificación posterior. La v12 separa `stale`, `warning` y `critical` y corrige la consulta y la deduplicación.
@@ -48,7 +64,7 @@
 2. **B38 — autoridad temporal.** Inventory aporta evidencia sobre la reserva; la decisión de escribir `Expired` se valida siempre con el reloj de Orders en la misma transacción del terminal. Un desfase entre bases no inventa evidencia: se registra y se reintenta.
 3. **B39 — vector dorado literal.** Se fijan `NAMESPACE_RESERVATION_LINE_V1`, UUIDs de ejemplo, bytes canónicos, SHA-256 esperado, `reservationId` esperados y perturbaciones. El vector es independiente de la implementación de ambos contextos.
 4. **B40 — intentos no terminales.** Se concreta la política operativa: `warning` a `reservation_deadline + 5 min`, `critical` a `+15 min` y `stale` por ausencia de progreso entre muestras (B51), con responsable, evidencias exigidas y runbook que prohíbe terminalizar sin E-A/E-B o liberar un hold no localizado. El contrato público sigue sin cambios.
-5. T1–T4 siguen siendo condición técnica de aprobación, con el plan B definido si T1 falla.
+5. T1–T4 seguían siendo condición técnica de aprobación; si T1 falla, rige el procedimiento de parada y aprobación expresa de §2.2.1, no un cambio automático de aislamiento.
 
 **Base de la v8, sin cambios de arquitectura:**
 
@@ -67,7 +83,7 @@
 5. El cierre separa `closeRequest` (adquiere el lock y delega) de `closeLockedRequest` (exige el lock ya adquirido); el sweep llama a la segunda. Una sola adquisición por petición y transacción (B26).
 6. El replay literal del `409 active_checkout_attempt` se documenta como excepción del contrato HTTP; la v8 lo subordina a la coincidencia de huella (B32).
 7. `Releasing + Pending` queda restringido a `closingReason=cancelled`; el UUIDv5 de línea, el vector dorado y el diagrama de expiración concurrente se precisan (B28–B31).
-8. T1–T4 siguen siendo condición técnica de aprobación, con el plan B definido si T1 falla.
+8. T1–T4 seguían siendo condición técnica de aprobación; si T1 falla, rige el procedimiento de parada y aprobación expresa de §2.2.1, no un cambio automático de aislamiento.
 
 **Base de la v6, sin cambios de arquitectura:**
 
@@ -82,7 +98,7 @@
 3. El snapshot comercial se captura en la creación del pedido y en cada reemplazo explícito de líneas; el intento lo copia y no puede rellenarlo después con precios vigentes. La v13 resuelve B47-B-1 con la opción 1.
 4. `AwaitingPayment + Active` se reclama al vencer el deadline (`next_attempt_at = expiresAt`) y pasa a `Releasing + ReleasePending`.
 
-**Decisiones confirmadas en la revisión anterior** (no se reabren): attempt-first y G1, identidad e idempotencia de Inventory, semántica `None`/`Released`, y deadline absoluto propiedad de Orders. Las decisiones B46, B47-B, B50-A y B51 se incorporan como aprobadas; B47-B-1 se resuelve en v13 con la opción 1; T1–T4 siguen pendientes.
+**Decisiones confirmadas en la revisión anterior** (no se reabren): attempt-first y G1, identidad e idempotencia de Inventory, semántica `None`/`Released`, y deadline absoluto propiedad de Orders. Las decisiones B46, B47-B, B50-A y B51 se incorporan como aprobadas; B47-B-1 se resuelve en v13 con la opción 1; T1–T4a constan como sondas SQL ejecutadas (evidencia experimental del diseño, no integración de aplicación) y T4b sigue pendiente de ejecución.
 
 **Base de la v3, sin cambios de arquitectura:** fija una única semántica para cada evidencia, un único orden de locks y un único camino de cierre.
 
@@ -224,7 +240,7 @@ Reglas:
 1. **Petición confirmada.** Inventory devuelve el outcome original y el estado actual de cada reserva. Es evidencia aunque el deadline haya vencido.
 2. **Petición inexistente acreditada.** Solo con `absence=STABLE`, que exige simultáneamente:
    - el `expiresAt` del snapshot se envía en la propia llamada `Get`/`Release`; Inventory no lo infiere ni lo recalcula;
-   - lectura bloqueante `SELECT ... FROM inventory_reservation_requests WHERE id = ? FOR SHARE` (o `FOR UPDATE` si T1 obliga al plan B) en una transacción con el aislamiento fijado en §2.2;
+   - lectura bloqueante `SELECT ... FROM inventory_reservation_requests WHERE id = ? FOR SHARE` (o `FOR UPDATE` solo si una decisión expresa aprueba esa estrategia tras un fallo de T1) en una transacción con el aislamiento fijado en §2.2;
    - sin `SKIP LOCKED`;
    - sin `lock wait timeout`;
    - `t0 := UTC_TIMESTAMP()` capturado **antes** del `FOR SHARE`, en la misma conexión y en la sentencia inmediatamente anterior (B48);
@@ -250,7 +266,7 @@ Notación:
 - `R` es la identidad de la petición (`reservationRequestId`), única e inmutable.
 - `expiresAt` es el deadline absoluto del snapshot, idéntico en la huella, en la fila de la petición y en Orders.
 - `t_I` es el reloj de Inventory; `t_O` el de Orders.
-- `ABSENT_STABLE(R, t0)` es la lectura de ausencia de §2.2: transacción propia, aislamiento y locking que T1–T4 deben demostrar (**NO EJECUTADAS**), `t0 := UTC_TIMESTAMP()` capturado **antes** del `SELECT ... FOR SHARE` sobre la PK, sin `SKIP LOCKED`, sin timeout, fila ausente y `t0 >= expiresAt`. `t0` y el `FOR SHARE` son sentencias consecutivas de la misma conexión: capturar `t0` después del `FOR SHARE` no acredita ausencia (B48).
+- `ABSENT_STABLE(R, t0)` es la lectura de ausencia de §2.2: transacción propia, aislamiento y locking que las sondas SQL de T1–T4a acreditan experimentalmente y que las pruebas de integración deberán confirmar; T4b sigue con ejecución pendiente (**NO EJECUTADA**), `t0 := UTC_TIMESTAMP()` capturado **antes** del `SELECT ... FOR SHARE` sobre la PK, sin `SKIP LOCKED`, sin timeout, fila ausente y `t0 >= expiresAt`. `t0` y el `FOR SHARE` son sentencias consecutivas de la misma conexión: capturar `t0` después del `FOR SHARE` no acredita ausencia (B48).
 
 Protocolo obligatorio de creación (P):
 
@@ -286,7 +302,7 @@ La lectura no bloqueó porque la inserción empezó después de ella; el hold es
 
 - que **todo** camino de creación use P; una inserción directa de reservas sin fila de petición, o un `UPDATE` manual que reactive líneas, invalida la garantía y es una violación de invariante;
 - que `t0` se capture antes del `FOR SHARE`; capturarlo después permite el intercalado de B48 y no demuestra ausencia;
-- que la lectura de ausencia use el aislamiento y el locking que T1–T4 deben validar; si T1 falla bajo `READ COMMITTED`, se aplica el plan B de §2.2 y se repiten las pruebas;
+- que la lectura de ausencia use el aislamiento y el locking que T1–T4a deben validar; si T1 falla bajo `READ COMMITTED`, se detiene la batería T1–T4a y se sigue el procedimiento de §2.2.1: no se adopta otra estrategia sin una decisión expresa;
 - que `expiresAt` sea inmutable y el mismo en la huella, la petición y el snapshot de Orders;
 - que la inserción, la comprobación de deadline y la lectura de ausencia se ejecuten contra la **misma primaria**, sin réplicas de lectura ni cachés que puedan retrasar la visibilidad;
 - que el reloj de Inventory no retroceda y que un ajuste de reloj o un failover no introduzca un reloj distinto. Se exige NTP en modo slew, verificación de offset tras failover y alerta ante un salto hacia atrás; un salto o failover detectado invalida la evidencia de ausencia y se trata como incidencia, no como terminal (B50);
@@ -621,7 +637,7 @@ Toda escritura de resultado se condiciona por el tuple completo de origen, no so
 | `AwaitingPayment + Pending` | `Active` | `status='AwaitingPayment' AND reservation_state='Pending' AND closing_reason IS NULL AND lease_token=:token` |
 | `AwaitingPayment + Pending` | `ReleasePending` | idem |
 | `AwaitingPayment + Pending` | `None` + `Failed` | idem |
-| `AwaitingPayment + Pending` | `None` + `Expired` | idem + `AND reservation_deadline <= UTC_TIMESTAMP()` |
+| `AwaitingPayment + Pending` | `None` + `Expired` | idem + `AND reservation_deadline <= :decision_time` |
 | `AwaitingPayment + Pending` | `Released` + terminal (hold ya cerrado) | idem |
 | `AwaitingPayment + Active` | `ReleasePending` | `status='AwaitingPayment' AND reservation_state='Active' AND closing_reason IS NULL AND reservation_deadline <= UTC_TIMESTAMP() AND lease_token=:token` |
 | `Releasing + Pending` | `ReleasePending` | `status='Releasing' AND reservation_state='Pending' AND closing_reason='cancelled' AND lease_token=:token` |
@@ -631,7 +647,9 @@ Toda escritura de resultado se condiciona por el tuple completo de origen, no so
 
 `:expected` pertenece a `{cancelled, deadline, incident}`; no se admite un valor comodín. Cada escritura declara el cierre concreto que espera.
 
-Toda escritura cuyo terminal sea `Expired` añade `AND reservation_deadline <= UTC_TIMESTAMP()` a la guarda, tanto desde `AwaitingPayment + Pending` como desde `Releasing + ReleasePending`. La condición pertenece al mismo `UPDATE` que escribe el terminal; no se ejecuta en un `SELECT` previo y no se sustituye por una comprobación en PHP. La misma sentencia se usa en HTTP y en el worker; si afecta 0 filas, no se terminaliza y se reintenta (§2.4, B42). En la ruta directa desde `AwaitingPayment + Pending`, el mismo `UPDATE` fija `closing_reason='deadline'` y la guarda exige que siga siendo `NULL`; una cancelación concurrente que ya fijó `cancelled` no se sobrescribe. No se escribe `Expired` con el reloj de Inventory solo (B37/B38).
+Toda escritura cuyo terminal sea `Expired` añade `AND reservation_deadline <= :decision_time` a la guarda, tanto desde `AwaitingPayment + Pending` como desde `Releasing + ReleasePending`. `:decision_time` se captura con una sentencia `SELECT UTC_TIMESTAMP(6)` **después** de adquirir el lock de la fila del intento y **antes** del `UPDATE`, en la misma transacción; el lock se mantiene hasta el `COMMIT`. La condición pertenece al mismo `UPDATE` que escribe el terminal; no se ejecuta en un `SELECT` previo fuera de la transacción, no se calcula antes de esperar el lock, no se sustituye por una comprobación en PHP y no se usa `UTC_TIMESTAMP()` dentro del `UPDATE` para decidir el deadline. La misma secuencia se usa en HTTP y en el worker; si el `UPDATE` afecta 0 filas, no se terminaliza y se reintenta (§2.4, B42). En la ruta directa desde `AwaitingPayment + Pending`, el mismo `UPDATE` fija `closing_reason='deadline'` y la guarda exige que siga siendo `NULL`; una cancelación concurrente que ya fijó `cancelled` no se sobrescribe. No se escribe `Expired` con el reloj de Inventory solo (B37/B38).
+
+La guarda no terminal `AwaitingPayment + Active → Releasing + ReleasePending` conserva `UTC_TIMESTAMP()` y, por tanto, la semántica conservadora de B49: si esa sentencia empieza antes de `E` y espera el lock hasta después, afecta 0 filas y se reintenta. No escribe un terminal y no se le exige `decision_time`; el protocolo post-lock se aplica únicamente a la escritura de `Expired`. Si una implementación quisiera usar `decision_time` también en esa transición, debería repetir el mismo protocolo de lock y lectura posterior, sin reutilizar el instante de otra sentencia.
 
 `ReleasePending` solo persiste bajo `Releasing`. Puede alcanzarse desde:
 
@@ -1053,20 +1071,29 @@ Cada contexto usa su propio reloj para sus propias decisiones: Inventory decide 
 - Se usa `SELECT ... FROM inventory_reservation_requests WHERE id = ? FOR SHARE` sobre la PK.
 - El deadline para decidir estabilidad es el `expiresAt` del snapshot, recibido como parámetro; sin él, una petición inexistente no tiene deadline conocido.
 - Bajo `READ COMMITTED` no se toman gap locks para claves inexistentes: la lectura **no bloquea** inserciones de otras identidades. Que una inserción no confirmada de la **misma** identidad haga esperar a la lectura es justamente lo que T1 debe demostrar; no se asume.
-- Si T1 falla, `READ COMMITTED` no sirve para la prueba de ausencia y se usa el plan B: `REPEATABLE READ` con `FOR UPDATE`/`FOR SHARE`, que sí adquiere un gap lock sobre la clave ausente.
+- Si T1 falla, `READ COMMITTED` no sirve para la prueba de ausencia. **No se cambia el aislamiento ni el locking automáticamente ni se continúa la batería T1–T4a:** se detiene y se sigue el procedimiento de §2.2.1 (registrar evidencia, revisar el diseño y presentar una propuesta explícita sujeta a decisión).
 - `SKIP LOCKED` está prohibido en esta lectura.
-- Un `lock wait timeout` se traduce a `UNKNOWN`, nunca a `NOT_FOUND`.
+- El adaptador de aplicación deberá traducir un `lock wait timeout` a `UNKNOWN`, nunca a `NOT_FOUND`. T3 no demuestra ese mapeo: solo acredita el comportamiento de MySQL (§2.2.1).
 
-### Especificación ejecutable T1–T4 (NO EJECUTADA)
+### Especificación ejecutable T1–T4b
 
-> **Estado: NO EJECUTADA.** Esta sección especifica cómo demostrar la garantía; no presenta resultados, no declara T1–T4 superadas y no autoriza a implementar la prueba de ausencia como si estuviera validada. La ejecución requiere MySQL real/InnoDB, conexiones independientes, bloqueos y esperas reales, y un entorno aislado de producción.
+> **Estado: T1–T4a = sondas SQL ejecutadas; T4b = NO EJECUTADA.** Las sondas se ejecutaron en una fase separada con MySQL/InnoDB real, conexiones independientes, bloqueos y esperas reales, y tablas `probe_*` mediante SQL directo. Acreditan el comportamiento experimental del protocolo de diseño (lectura bloqueante, ausencia estable, timeout real y comprobación tras el lock), pero **no** son pruebas de integración de la aplicación, **no** validan adaptadores ni el mapeo de errores a `UNKNOWN`, y **no** aprueban el Bloque 01 ni satisfacen criterios de aceptación funcionales. T4b no tiene resultados. Esta sección especifica cómo demostrar la garantía; no autoriza a implementar la prueba de ausencia como si estuviera validada.
+
+**Evidencia experimental de T1–T4a (fase separada).** Se ejecutaron y registraron estos escenarios sobre MySQL 8.0.32/InnoDB, con SQL directo y tablas de sonda:
+
+- **T1 (3 pruebas, 40 aserciones):** espera real ante una inserción no confirmada de la misma identidad; la lectura ve la fila tras el `COMMIT`, ve ausencia tras el `ROLLBACK` y no espera sin inserción en vuelo.
+- **T2 (3 pruebas, 59 aserciones):** tras `ABSENT_STABLE`, ningún intento tardío confirma un hold válido; se cubren el intento posterior, la inserción en vuelo y la cancelación temprana.
+- **T3 (2 pruebas, 48 aserciones):** se alcanza un `lock wait timeout` real (código 1205) y un deadlock real (1213); ninguno se interpreta como ausencia y no se muta el estado; una transacción nueva lee correctamente tras liberar el bloqueo.
+- **T4a (2 pruebas, 33 aserciones):** una espera de lock de stock que cruza `E` produce una comprobación posterior `>= E`, `DEADLINE_PASSED` y ninguna reserva; el control que completa antes de `E` sí reserva.
+
+Estas sondas usaron tablas `probe_*` y SQL directo; **no** ejercitaron casos de uso, repositorios ni adaptadores reales, y **no** demuestran el mapeo de aplicación a `UNKNOWN`. La ejecución completa de T1–T4a como pruebas de integración de la aplicación sigue pendiente.
 
 #### Entorno común
 
 | Elemento | Requisito |
 |---|---|
 | Motor | MySQL 8.0/8.4 con InnoDB; se registra `@@version`, `@@innodb_version` y `@@server_uuid` |
-| Esquema | Base de datos dedicada de pruebas, sin datos de producción; migraciones reales de Inventory y Orders |
+| Esquema | Base de datos dedicada de pruebas, sin datos de producción; migraciones reales de Inventory y Orders para la batería de integración. Las sondas SQL de T1–T4a ya ejecutadas usaron tablas `probe_*` y SQL directo, por lo que no cubren migraciones ni adaptadores |
 | Conexiones | Al menos tres conexiones independientes (A, B, C), cada una con su propia sesión; no se comparten conexiones entre actores |
 | Concurrencia | `pcntl_fork` o procesos paralelos; no se simula el locking con mocks ni con SQLite |
 | Observación | `performance_schema.data_lock_waits` y `performance_schema.data_locks` para probar la espera, no solo el resultado final |
@@ -1098,7 +1125,7 @@ Cada contexto usa su propio reloj para sus propias decisiones: Inventory decide 
 - Tras commit, B ve la fila; tras rollback, B ve ausencia.
 - No hay `lock wait timeout` con el timeout configurado.
 
-**Fallo:** si B retorna inmediatamente con cero filas mientras A mantiene la inserción sin confirmar, T1 **falla** bajo `READ COMMITTED`. Se registra el resultado y se pasa al plan B; no se reinterpreta como éxito.
+**Fallo:** si B retorna inmediatamente con cero filas mientras A mantiene la inserción sin confirmar, T1 **falla** bajo `READ COMMITTED`. No se reinterpreta como éxito ni se cambia de aislamiento: se detiene la batería T1–T4a, se registra el resultado con las conexiones y locks observados y se sigue el procedimiento de §2.2.1.
 
 #### T2 — Tras `ABSENT_STABLE` no aparece una reserva válida para el mismo deadline
 
@@ -1134,26 +1161,27 @@ Cada contexto usa su propio reloj para sus propias decisiones: Inventory decide 
 - Los contadores de stock no cambian por los intentos rechazados.
 - La lectura no devuelve ausencia mientras una inserción de la misma identidad está en vuelo (premisa T1).
 
-**Dependencia:** si T1 falla bajo `READ COMMITTED`, T2 no es válido con ese aislamiento; se repite con el plan B.
+**Dependencia:** si T1 falla bajo `READ COMMITTED`, T2 no es válido con ese aislamiento. Se detiene la batería T1–T4a y no se repite nada hasta que exista una decisión expresa sobre la estrategia alternativa (§2.2.1).
 
-#### T3 — Un `lock wait timeout` produce `UNKNOWN`, nunca ausencia
+#### T3 — Un `lock wait timeout` no produce ausencia ni muta estado (el mapeo a `UNKNOWN` queda pendiente)
 
-**Objetivo:** demostrar que el agotamiento de la espera de lock no se confunde con `NOT_FOUND` ni con `ABSENT_STABLE`.
+**Objetivo:** demostrar, a nivel de base de datos, que el agotamiento de la espera de lock no se confunde con `NOT_FOUND` ni con `ABSENT_STABLE`, y que no muta el estado de las entidades implicadas. **No** es objetivo de esta prueba demostrar que el adaptador de aplicación traduzca el error a `UNKNOWN`; ese mapeo se valida con pruebas de integración cuando el adaptador exista.
 
 **Pasos:**
 
 1. A mantiene un lock exclusivo sobre la fila `R` (o una inserción sin confirmar).
 2. B fija `innodb_lock_wait_timeout=1`, ejecuta la lectura `FOR SHARE` y agota la espera.
-3. Se captura el error (código 1205 / SQLSTATE) y se comprueba el mapeo de la capa de aplicación.
+3. Se captura el error bruto de MySQL (código y SQLSTATE) y se registra; no se evalúa aquí el mapeo de la capa de aplicación.
 4. Se verifica que el intento de Orders sigue no terminal y que no se escribió `None`/`Released`/`Expired`.
-5. Se libera A y se repite la lectura: B debe ver la fila o una ausencia válida, no reutilizar el error anterior.
+5. Se libera A y se ejecuta una transacción nueva: debe leer la fila o una ausencia válida, sin reutilizar el error anterior.
 
 **Assertions:**
 
-- El error de lock se traduce a `UNKNOWN`/incidencia, no a `NOT_FOUND`.
-- No hay terminal, no se libera ningún hold y no se escribe `None`.
-- Se emite la métrica/evento de timeout de ausencia.
-- Tras liberar el lock, una lectura nueva funciona correctamente.
+- Existe una espera real de lock y se alcanza el `lock wait timeout`; se registran el código y el SQLSTATE reales.
+- El timeout no se interpreta como ausencia: no hay `NOT_FOUND` falso ni `None`/`Released`/`Expired`.
+- No cambia el estado de las entidades implicadas ni se libera ningún hold.
+- Tras liberar el lock, una transacción nueva lee correctamente.
+- **Limitación:** la traducción del error de base de datos a `UNKNOWN` por parte del adaptador de aplicación, la emisión de la métrica/evento de timeout y cualquier aserción sobre el contrato público quedan pendientes de implementación y de pruebas específicas de integración. T3 **no** las acredita.
 
 #### T4a — P llega antes de `E`, espera el lock de stock y lo obtiene después
 
@@ -1177,42 +1205,84 @@ Cada contexto usa su propio reloj para sus propias decisiones: Inventory decide 
 
 **Control:** una ejecución que completa antes de `E` sí crea la reserva; se limpia antes de la siguiente variante.
 
-#### T4b — El `UPDATE` de `Expired` empieza antes de `E` y espera hasta después
+#### T4b — El `UPDATE` de `Expired` espera el lock y decide después con `decision_time`
 
-**Objetivo:** demostrar que `UTC_TIMESTAMP()` se fija al inicio de la sentencia y que una guarda que empieza antes de `E` no escribe el terminal aunque el lock se obtenga después.
+**Objetivo:** demostrar que el protocolo post-lock de B42/B49 detecta el deadline tras una espera de lock y escribe `Expired` en la **primera** transición posterior al lock, tanto desde `AwaitingPayment + Pending` como desde `Releasing + ReleasePending`, sin terminal prematuro si el instante de decisión aún no alcanzó `E`.
 
-**Pasos:**
+**Protocolo bajo prueba (idéntico en HTTP y worker):**
 
-1. Preparar un intento `X` en `AwaitingPayment + Pending`, con `reservation_deadline=E` y lease válido.
+1. `BEGIN`.
+2. `SELECT ... FROM checkout_attempts WHERE id = :attemptId FOR UPDATE`; si la fila está bloqueada por A, B espera aquí.
+3. Una vez adquirido el lock, `SELECT UTC_TIMESTAMP(6)` en una sentencia **independiente** → `:decision_time`.
+4. `UPDATE checkout_attempts SET ... , reservation_resolved_at = :decision_time, updated_at = :decision_time WHERE id = :attemptId AND <guardas de tuple y lease> AND reservation_deadline <= :decision_time`.
+5. `COMMIT`. El lock se mantiene desde el paso 2 hasta el `COMMIT`; ningún otro proceso puede cambiar el tuple entre la lectura y la escritura.
+
+**Escenario 1 — `AwaitingPayment + Pending`:**
+
+1. Preparar un intento `X` en `AwaitingPayment + Pending`, con `reservation_deadline=E`, `closing_reason=NULL` y lease válido.
 2. A bloquea la fila de `X` con `SELECT ... FOR UPDATE`.
-3. B inicia antes de `E` el `UPDATE` condicional de §2.4, con `reservation_deadline <= UTC_TIMESTAMP()` en el `WHERE`, y queda esperando.
+3. B inicia antes de `E` la transacción y queda esperando en el `SELECT ... FOR UPDATE` de la fila de `X` (paso 2). La espera debe observarse en `data_lock_waits`; B **no** ha leído todavía `decision_time`.
 4. Se espera hasta después de `E`; A confirma/libera.
-5. B obtiene el lock: la sentencia debe afectar **0 filas**, sin escribir `Expired`.
-6. Se comprueba que el intento conserva su estado y su lease; se relee el reloj en una sentencia nueva.
-7. Se repite el `UPDATE` después de `E`, con el reloj de sesión o real: debe afectar **1 fila** y escribir `Expired + None`, `closing_reason=deadline`, `reservation_release_reason=NULL`.
+5. B adquiere el lock, ejecuta `SELECT UTC_TIMESTAMP(6)` y obtiene `decision_time >= E`; ejecuta el `UPDATE` de B42, que afecta **1 fila** y escribe `Expired + None`, `closing_reason=deadline`, `reservation_release_reason=NULL`.
+6. `COMMIT`; se comprueba el estado final y que `reservation_resolved_at`/`updated_at` corresponden a `decision_time` (no a una hora anterior al lock).
+
+**Escenario 2 — `Releasing + ReleasePending`:**
+
+1. Preparar un intento `X` en `Releasing + ReleasePending`, con `reservation_deadline=E`, `closing_reason='deadline'` y lease válido, y con evidencia E-B cuyo `originalReleaseReason ∈ {expired, deadline}` o evidencia E-A (`None`). `cancelled` e `incident` no entran en esta prueba porque sus terminales son `Cancelled` y `Failed`, no `Expired` (§5.3).
+2. Repetir los pasos 2–6 del escenario 1 con la guarda de origen `status='Releasing' AND reservation_state='ReleasePending' AND closing_reason='deadline' AND lease_token=:token`.
+3. El resultado terminal debe ser `Expired` con `None` o `Released` según la evidencia E-A/E-B ya obtenida; la guarda de deadline y el `decision_time` son los mismos. Si el terminal propuesto no es `Expired`, la prueba no aplica esa guarda y se usa la clasificación de §5.3.
+
+**Controles negativos obligatorios:**
+
+| Control | Preparación antes de que B adquiera el lock | Resultado esperado |
+|---|---|---|
+| Status cambiado | A/O cancela y deja `status='Releasing'` con `closing_reason='cancelled'` | El `UPDATE` afecta 0 filas; no se escribe `Expired`; el intento conserva el estado de cancelación |
+| Lease rotado o limpiado | Otro proceso cambia `lease_token` (o lo pone a `NULL`) | 0 filas; no hay terminal; no se reutiliza el token anterior |
+| `reservation_state` cambiado | Pasa de `Pending` a `ReleasePending` (o al revés) | 0 filas; no hay terminal |
+| `closing_reason` cambiado | Ya está fijado y no coincide con el esperado | 0 filas; no hay terminal |
+| Deadline aún no vencido | `decision_time < E` | 0 filas; el intento no cambia; se reprograma en `E` |
 
 **Assertions:**
 
-- La primera sentencia no escribe el terminal aunque el lock se obtenga después de `E`.
-- El reintento posterior a `E` sí lo escribe.
-- `reservation_resolved_at`/`updated_at` no se usan para decidir el deadline.
-- La misma prueba se ejecuta desde la ruta HTTP y desde el worker, y desde `Releasing + ReleasePending` cuando corresponda.
+- La espera de lock es real y se observa; `decision_time` se lee **después** de adquirir el lock, nunca antes de la espera.
+- En el camino con espera que cruza `E`, la primera transición posterior al lock escribe `Expired` (1 fila) y no requiere un reintento posterior; esto corrige la expectativa conservadora anterior.
+- El `UPDATE` contiene `reservation_deadline <= :decision_time` y las guardas de tuple/lease; no contiene `UTC_TIMESTAMP()` para decidir el deadline.
+- Los controles negativos afectan 0 filas y no escriben `Expired`, `None` ni `Released`.
+- `reservation_resolved_at`/`updated_at` no se usan para decidir el deadline; el valor usado es `decision_time`.
+- La misma prueba se ejecuta desde HTTP y desde el worker, y en ambos escenarios de origen. T4b sigue **NO EJECUTADA** hasta registrar la evidencia de las dos rutas y de los controles.
 
-#### Criterio de aprobación y plan B
+#### Pruebas adicionales requeridas cuando exista implementación real
 
-Sin T1–T4 ejecutadas y registradas no se aprueba la prueba de ausencia ni la semántica temporal de P y de la guarda de `Expired`. Probar solo que `FOR SHARE` devuelve `NOT_FOUND` sin concurrencia no demuestra nada. T2 es la prueba empírica del teorema de §1.4; T1 es su premisa de bloqueo; T4 valida la semántica de `UTC_TIMESTAMP()` en P y en la guarda de `Expired`.
+T4b valida el protocolo sobre el esquema de pruebas; la aprobación del bloque exige además:
 
-**Advertencia empírica:** InnoDB desactiva los gap locks en `READ COMMITTED` salvo para comprobaciones de clave foránea y duplicados. Es plausible que T1 falle en ese aislamiento. Si T1 falla, el plan B (`REPEATABLE READ` + `FOR UPDATE`/`FOR SHARE`) pasa a ser la estrategia principal, no una alternativa: el gap lock también hace esperar, pero bloquea inserciones de identidades vecinas (más latencia). No se implementa la prueba de ausencia con el aislamiento que no supera T1.
+| Nivel | Prueba | Qué debe demostrar |
+|---|---|---|
+| HTTP | Checkout que llega a `Expired` tras una espera de lock de la fila del intento | La ruta HTTP usa exactamente la secuencia `FOR UPDATE` → `decision_time` → `UPDATE`; la primera transición posterior al lock escribe el terminal; un cambio de status/lease produce 0 filas |
+| Worker | Recuperación desde `Releasing + ReleasePending` y replay idempotente | El worker usa el mismo protocolo; no reescribe ni terminaliza si el tuple cambió; no reutiliza un `decision_time` de un ciclo anterior |
+| Persistencia | Adaptador/repositorio de `CheckoutAttempt` | El `decision_time` se lee en la conexión y transacción correctas, después del lock; no se genera en PHP ni se captura antes de la espera; el `UPDATE` no contiene `UTC_TIMESTAMP()` para el deadline |
+| Observabilidad | Métrica/evento de desfase y de guarda fallida | `clock_skew_detected` solo aparece cuando `decision_time < reservation_deadline`; los controles negativos no emiten terminal ni evento de expiración |
+| Concurrencia | Cancelación o rotación de lease mientras la transición espera | El `UPDATE` afecta 0 filas; el intento conserva el estado autoritativo; no se escribe `Expired`, `None` ni `Released` |
 
-La aprobación exige:
+Estas pruebas no se ejecutan en esta revisión documental y no se declaran superadas.
 
-1. Ejecutar T1–T4 sobre MySQL real con `READ COMMITTED`.
-2. Si T1 falla, adoptar `REPEATABLE READ` con la lectura bloqueante definida.
-3. Repetir las cuatro pruebas completas con la estrategia definitiva.
-4. No aceptar como evidencia una consulta `NOT_FOUND` sin concurrencia.
-5. Registrar la evidencia y no declarar la garantía aprobada mientras algún paso esté pendiente, omitido o simulado.
+#### Criterio de aprobación y procedimiento si T1 falla
 
-No se sustituyen T1–T4 por SQLite, por una base en memoria ni por mocks; los mocks solo pueden simular fallos de transporte, no el comportamiento de locking de InnoDB. Mientras no se cumplan los cinco puntos, la decisión 6 de §10.2 sigue pendiente y T1–T4 permanecen **NO EJECUTADAS**.
+Sin pruebas de integración de T1–T4a y sin T4b ejecutada no se aprueba la prueba de ausencia ni la semántica temporal de P y de la guarda de `Expired`. Probar solo que `FOR SHARE` devuelve `NOT_FOUND` sin concurrencia no demuestra nada. T2 es la sonda empírica del teorema de §1.4 a nivel de base de datos; T1 es su premisa de bloqueo; T4a acredita experimentalmente la comprobación de P después de los locks y T4b validará el `decision_time` posterior al lock en la guarda de `Expired` cuando se ejecute.
+
+**Advertencia empírica:** InnoDB desactiva los gap locks en `READ COMMITTED` salvo para comprobaciones de clave foránea y duplicados. Es plausible que T1 falle en ese aislamiento. Un fallo de T1 **no autoriza** a cambiar el aislamiento ni el locking y continuar: activa el procedimiento obligatorio siguiente.
+
+**Procedimiento obligatorio si T1 falla (batería T1–T4a de integración):**
+
+1. Ejecutar inicialmente la batería T1–T4a como pruebas de integración con `READ COMMITTED`. T4b se ejecuta en su fase propia, no depende del aislamiento de la lectura de ausencia y conserva sus propios criterios de aceptación. Las sondas SQL ya ejecutadas no sustituyen esta batería.
+2. Si T1 falla, **detener la batería T1–T4a**.
+3. Registrar el resultado, las conexiones implicadas, los locks observados y el comportamiento obtenido.
+4. Revisar el diseño de locking y las causas del fallo.
+5. Presentar una propuesta explícita de estrategia alternativa.
+6. **No adoptar `REPEATABLE READ` ni cambiar `FOR SHARE`/`FOR UPDATE` sin una decisión expresa.**
+7. Si se aprueba una estrategia alternativa, repetir íntegramente la batería T1–T4a con esa configuración definitiva.
+8. No considerar acreditada la garantía de ausencia hasta que las pruebas hayan terminado satisfactoriamente con la estrategia finalmente aprobada.
+
+No se sustituyen T1–T4a ni T4b por SQLite, por una base en memoria ni por mocks; los mocks solo pueden simular fallos de transporte, no el comportamiento de locking de InnoDB. Mientras no se cumplan los pasos anteriores con una estrategia aprobada, la decisión 6 de §10.2 sigue pendiente, T4b permanece **NO EJECUTADA** y T1–T4a no se declaran superadas como aprobación.
 
 ## 2.3 Comprobación del deadline en Inventory (C8)
 
@@ -1246,11 +1316,12 @@ Una petición puede pasar la comprobación en `T2 < expiresAt` y confirmar en `T
 
 Consecuencias normativas:
 
-- En P, la comprobación es una sentencia `SELECT UTC_TIMESTAMP()` **posterior** a la inserción de la petición y a la adquisición de todos los locks de stock. No puede formar parte de la misma sentencia que espera esos locks (por ejemplo, un `INSERT ... SELECT` con `UTC_TIMESTAMP()` en el `WHERE`): el valor se fijaría antes de la espera y una petición que llega antes de `E` pero obtiene los locks después podría aceptarse. La comprobación separada es la que hace que en el ejemplo de la carrera se lea `T2 >= expiresAt`.
-- En el `UPDATE` de `Expired`, el valor de `UTC_TIMESTAMP()` queda fijado al inicio de la sentencia, antes de las esperas de lock que la propia sentencia pueda encontrar. Si la sentencia empieza antes de `E` y espera hasta después, la guarda `reservation_deadline <= UTC_TIMESTAMP()` es falsa: 0 filas, sin terminal, y se reintenta. Si empieza después de `E`, escribe; en ambos casos el terminal queda en o después de `E`. La semántica es conservadora: puede retrasar el cierre, nunca adelantarlo.
-- Las columnas de auditoría de la misma sentencia (`reservation_resolved_at`, `updated_at`) comparten ese instante de inicio; no se usan para decidir el deadline. Un `Expired` escrito por la guarda tiene un instante de inicio `>= E`.
+- **Inventory (P):** la comprobación es una sentencia `SELECT UTC_TIMESTAMP()` **posterior** a la inserción de la petición y a la adquisición de todos los locks de stock. No puede formar parte de la misma sentencia que espera esos locks (por ejemplo, un `INSERT ... SELECT` con `UTC_TIMESTAMP()` en el `WHERE`): el valor se fijaría antes de la espera y una petición que llega antes de `E` pero obtiene los locks después podría aceptarse. La comprobación separada es la que hace que en el ejemplo de la carrera se lea `T2 >= expiresAt`.
+- **Orders (`Expired`):** la sentencia que puede esperar es el `SELECT ... FOR UPDATE` sobre la fila del intento, no la que lee el reloj. Una vez adquirido el lock, se ejecuta `SELECT UTC_TIMESTAMP(6)` en una sentencia independiente y el valor se pasa como `:decision_time` al `UPDATE`, que conserva `reservation_deadline <= :decision_time` junto con las guardas de tuple y lease. El `UPDATE` no vuelve a esperar la fila —ya está bloqueada por la misma transacción—, así que el instante de inicio de esa sentencia no decide el deadline. Si la transición espera hasta después de `E`, la primera lectura posterior al lock da `decision_time >= E` y escribe el terminal; si el lock se adquiere antes de `E`, el predicado es falso y no hay terminal.
+- **Prohibiciones:** no se calcula `decision_time` antes de esperar el lock, no se captura en otra conexión, no se usa `UTC_TIMESTAMP()` directamente en el `UPDATE` para decidir el deadline y no se decide en PHP. El lock de la fila se mantiene desde antes de la lectura hasta el `COMMIT`, de modo que el tuple no puede cambiar entre la decisión y la escritura.
+- Las columnas de auditoría (`reservation_resolved_at`, `updated_at`) se escriben con `:decision_time`; no se usan para decidir el deadline. Un `Expired` escrito por la guarda tiene `decision_time >= E`.
 - Tras una guarda de 0 filas, la decisión de reintentar se toma con una lectura nueva del reloj; no se reutiliza el instante de la sentencia que falló.
-- Los tests que manipulan el reloj por conexión deben usar `SET timestamp`, que afecta a `NOW()`/`UTC_TIMESTAMP()` pero no a `SYSDATE()`; T4 explota esta diferencia para separar «inicio de sentencia» de «instante de la espera».
+- Los tests que manipulan el reloj por conexión deben usar `SET timestamp`, que afecta a `NOW()`/`UTC_TIMESTAMP()` pero no a `SYSDATE()`; T4a y T4b usan esa diferencia para separar «inicio de sentencia» de «instante posterior al lock».
 
 No se sustituye `UTC_TIMESTAMP()` por `SYSDATE()` ni por la hora del proceso: `SYSDATE()` no es determinista dentro de la sentencia y las otras no son el reloj de la base.
 
@@ -1265,12 +1336,12 @@ Hay dos relojes con ámbitos distintos y no intercambiables:
 | Reloj | Decide | No decide |
 |---|---|---|
 | Inventory (`UTC_TIMESTAMP()` de Inventory) | si puede crear una reserva; si una ausencia es estable (`NOT_FOUND STABLE`); qué política de cierre aplica | si el intento de Orders debe terminalizar como `Expired` |
-| Orders (`UTC_TIMESTAMP()` de Orders) | si el intento puede estar `Active`; si un intento se terminaliza como `Expired` | si una petición puede crearse o si una ausencia es estable |
+| Orders (`UTC_TIMESTAMP()` de Orders, leído como `decision_time` tras el lock para `Expired`) | si el intento puede estar `Active`; si un intento se terminaliza como `Expired` | si una petición puede crearse o si una ausencia es estable |
 
 Regla de autoridad:
 
 1. Inventory aporta evidencia sobre la reserva: `DEADLINE_PASSED`, `ABSENT_STABLE`, `HOLD_CLOSED`, etc. Es evidencia **necesaria**, no suficiente, para un terminal por deadline.
-2. Antes de escribir `Expired`, Orders comprueba su propio reloj **en la misma transacción** que escribe el terminal, con `reservation_deadline <= UTC_TIMESTAMP()` (§1.9). La comprobación previa fuera de esa transacción no basta.
+2. Antes de escribir `Expired`, Orders comprueba su propio reloj **en la misma transacción** que escribe el terminal: adquiere el lock de la fila del intento, lee `decision_time` después del lock y aplica `reservation_deadline <= :decision_time` en el `UPDATE` (§1.9, §2.4). La comprobación previa fuera de esa transacción no basta.
 3. Si Inventory devuelve `DEADLINE_PASSED` o `ABSENT_STABLE` y el reloj de Orders aún marca `now < expiresAt`, **no se escribe `Expired`**. Se registra `clock_skew_detected` (métrica y alerta), se conserva `Pending`/`ReleasePending`, se fija `next_attempt_at=expiresAt` y se reevalúa cuando el reloj de Orders alcance el deadline.
 4. Si el reloj de Orders ya alcanzó `expiresAt` pero falta evidencia E-A/E-B, tampoco se terminaliza: se reintenta o se escala según §1.13. No se inventa una ausencia ni se libera un hold no localizado.
 5. No hay transacción distribuida ni coordinación de relojes en tiempo real: solo una regla de autoridad. Inventory no espera a Orders para decidir su propia reserva; Orders no acepta el reloj de Inventory para decidir su propio terminal.
@@ -1280,43 +1351,77 @@ Regla de autoridad:
 
 **Ejemplo B37:** Inventory devuelve `ABSENT_STABLE` porque su reloj ya pasó el deadline, pero Orders aún no. El intento no se terminaliza; la ausencia estable sigue siendo evidencia de Inventory, pero el terminal `Expired` espera al reloj de Orders.
 
-### Guarda única de `Expired` en la misma sentencia (B42)
+### Guarda atómica de `Expired` con `decision_time` post-lock (B42)
 
-La comprobación del reloj de Orders no es un `SELECT` previo ni una validación en PHP: forma parte de la misma sentencia `UPDATE` que escribe el terminal. Ejemplo normativo desde `AwaitingPayment + Pending`:
+La comprobación del reloj de Orders no es un `SELECT` previo fuera de la transacción ni una validación en PHP. La transición a `Expired` usa el siguiente protocolo, idéntico en HTTP y en worker:
+
+1. `BEGIN`.
+2. `SELECT ... FROM checkout_attempts WHERE id = :attemptId FOR UPDATE`. Esta sentencia adquiere el lock exclusivo de la fila y lo mantiene hasta el `COMMIT`/`ROLLBACK`. Si otro proceso la tiene bloqueada, aquí es donde se espera.
+3. `SELECT UTC_TIMESTAMP(6) INTO :decision_time` (o equivalente que devuelva una sola fila) en una sentencia **independiente, posterior** a la adquisición del lock. El valor debe provenir necesariamente de esta sentencia; no se acepta un instante calculado antes de la espera, por otra conexión ni en PHP.
+4. `UPDATE` condicional que escribe el terminal, con `reservation_deadline <= :decision_time` y las guardas de tuple/lease.
+5. `COMMIT`.
+
+Ejemplo normativo desde `AwaitingPayment + Pending`:
 
 ```sql
+BEGIN;
+
+SELECT id, status, reservation_state, closing_reason, lease_token, reservation_deadline
+FROM checkout_attempts
+WHERE id = :attemptId
+FOR UPDATE;
+
+SELECT UTC_TIMESTAMP(6) AS decision_time;
+
 UPDATE checkout_attempts
 SET status = 'Expired',
     reservation_state = 'None',
     closing_reason = 'deadline',
     reservation_release_reason = NULL,
-    reservation_resolved_at = UTC_TIMESTAMP(),
-    updated_at = UTC_TIMESTAMP()
+    reservation_resolved_at = :decision_time,
+    updated_at = :decision_time
 WHERE id = :attemptId
   AND status = 'AwaitingPayment'
   AND reservation_state = 'Pending'
   AND closing_reason IS NULL
   AND lease_token = :token
-  AND reservation_deadline <= UTC_TIMESTAMP();
+  AND reservation_deadline <= :decision_time;
+
+COMMIT;
 ```
 
-La misma forma se usa desde `Releasing + ReleasePending` y en el worker: cambian el estado de origen y el `closing_reason` esperado (`cancelled`/`deadline`), no la condición de deadline. En la ruta desde `AwaitingPayment + Pending`, el mismo `UPDATE` fija `closing_reason='deadline'` y exige `closing_reason IS NULL`; una cancelación concurrente que ya fijó `cancelled` no se sobrescribe. `reservation_deadline` es el deadline del snapshot de Orders, no el `expiresAt` que devolvió Inventory.
+La sentencia `SELECT UTC_TIMESTAMP(6)` del ejemplo no espera locks: el instante que devuelve es el de una sentencia posterior al lock, no el de una sentencia que haya quedado esperando. El `UPDATE` no vuelve a esperar la fila porque la transacción ya la tiene bloqueada.
+
+La misma forma se usa desde `Releasing + ReleasePending` y en el worker: cambian el estado de origen y el `closing_reason` esperado (`deadline` para la ruta que puede terminalizar como `Expired`; `cancelled` e `incident` producen otros terminales), no la condición de deadline ni el protocolo. En la ruta desde `AwaitingPayment + Pending`, el mismo `UPDATE` fija `closing_reason='deadline'` y exige `closing_reason IS NULL`; una cancelación concurrente que ya fijó `cancelled` no se sobrescribe. `reservation_deadline` es el deadline del snapshot de Orders, no el `expiresAt` que devolvió Inventory.
+
+#### Por qué el protocolo preserva la atomicidad
+
+- El lock de la fila se adquiere **antes** de leer `decision_time` y se mantiene hasta el `COMMIT`. Ningún otro proceso puede modificar `status`, `reservation_state`, `closing_reason`, `lease_token` ni `reservation_deadline` entre la lectura y la escritura.
+- El `UPDATE` incluye el predicado de deadline y todas las guardas de tuple/lease; no se apoya en una comprobación previa. Si el tuple cambió antes de adquirir el lock, el `SELECT ... FOR UPDATE` ve el valor actualizado (lectura actual) y el `UPDATE` afecta 0 filas.
+- La decisión se toma en `decision_time` y la escritura ocurre en la misma transacción que mantiene el lock. El `COMMIT` puede ser posterior a `decision_time`, pero el terminal solo se escribe si el deadline ya venció en el instante post-lock; nunca se adelanta el terminal por el inicio de una sentencia anterior.
+- No hay ventana entre la comprobación y la escritura: el `UPDATE` ya no espera el lock. La única espera es la del `SELECT ... FOR UPDATE`, y el reloj se lee después.
+
+#### Por qué no contradice B38
+
+B38 exige que sea el reloj de Orders el que decida el terminal `Expired` y que la comprobación ocurra en la misma transacción que la escritura. El protocolo lo cumple: el lock, la lectura `UTC_TIMESTAMP(6)` y el `UPDATE` pertenecen a la misma transacción y a la misma primaria de Orders; no se usa el reloj de Inventory ni una réplica. La diferencia con la formulación anterior es que el valor del reloj ya no se toma del inicio de la sentencia que espera, sino de una sentencia posterior al lock.
 
 | Ruta | Comprobación del reloj | Escritura | Si la guarda afecta 0 filas |
 |---|---|---|---|
-| HTTP, primera llamada | Dentro del `UPDATE` del terminal | Una sola sentencia condicional | Releer; si el estado no cambió y `t_O < expiresAt`, `next_attempt_at=expiresAt`, métrica `clock_skew_detected`; si cambió, descartar el resultado |
-| HTTP, replay idempotente | Igual, en la escritura del terminal | Igual | Igual; el replay no evita la guarda |
-| Worker de recuperación | Igual, en la escritura del terminal | Igual | Igual; no se reintenta la escritura con el mismo token en el ciclo |
+| HTTP, primera llamada | Lock + `SELECT UTC_TIMESTAMP(6)` post-lock; predicado en el `UPDATE` | Una sola transacción condicional | Releer; si el estado no cambió y `decision_time < reservation_deadline`, `next_attempt_at=reservation_deadline`, métrica `clock_skew_detected`; si cambió, descartar el resultado |
+| HTTP, replay idempotente | Igual | Igual | Igual; el replay no evita la guarda |
+| Worker de recuperación | Igual | Igual | Igual; no se reintenta la escritura con el mismo token en el ciclo |
 | Sweep de Inventory | No aplica: no escribe en Orders | — | — |
 
 Reglas:
 
-- Un `SELECT UTC_TIMESTAMP()` seguido de un `UPDATE` sin `reservation_deadline <= UTC_TIMESTAMP()` es una violación de B38/B42, aunque el valor leído se use para decidir en PHP.
-- La guarda y la escritura del terminal están en la misma transacción; no se separa la comprobación del `UPDATE` en dos transacciones.
-- Si la guarda falla por el reloj, no se escribe `Expired` ni `None`; el intento conserva su estado y se reintenta en `expiresAt` del reloj de Orders.
+- Un `SELECT UTC_TIMESTAMP()` seguido de un `UPDATE` sin `reservation_deadline <= :decision_time` es una violación de B38/B42, aunque el valor leído se use para decidir en PHP.
+- Un `UPDATE` que evalúa `reservation_deadline <= UTC_TIMESTAMP()` directamente, o que usa un `:decision_time` calculado antes de adquirir el lock, también es una violación de B42 en la ruta `Expired`.
+- La guarda y la escritura del terminal están en la misma transacción; no se separa la comprobación del `UPDATE` en dos transacciones. El lock se mantiene hasta el `COMMIT`.
+- Si la guarda falla por el reloj (`decision_time < reservation_deadline`), no se escribe `Expired` ni `None`; el intento conserva su estado y se reintenta en `expiresAt` del reloj de Orders.
+- Si la guarda falla porque otro proceso cambió el tuple antes del lock, se aplica la regla general de 0 filas: releer y responder el estado autoritativo, sin repetir con el mismo token.
 - Si el resultado pendiente era `RELEASED`/`ALREADY_RELEASED` y la guarda de `Expired` falla por el reloj, tampoco se persiste `Releasing + Released` (combinación prohibida): el intento conserva `ReleasePending` y el reintento vuelve a consultar/liberar de forma idempotente. La liberación ya ejecutada en Inventory no se pierde; solo se aplaza el terminal.
-- Si la guarda falla porque otro proceso cambió el tuple, se aplica la regla general de 0 filas: releer y responder el estado autoritativo, sin repetir con el mismo token.
 - `Cancelled` y `Failed` no llevan esta guarda porque no son terminales por deadline; su evidencia E-A/E-B se valida según §5.3.
+- Controles negativos obligatorios: status, `reservation_state`, `closing_reason` o `lease_token` alterados antes de adquirir el lock, y `decision_time < E`, deben producir 0 filas y ningún terminal (T4b).
 
 ### Reloj de pared y failover: decisión B50-A y riesgo residual
 
@@ -1344,7 +1449,7 @@ La prueba de §1.4 presupone que el reloj de **Inventory** no decrece y que la i
 | Failover **después** del terminal | El terminal ya se escribió con la evidencia antigua | No se puede deshacer automáticamente; se abre incidencia, se reconcilia el stock y se comprueba si apareció un hold. La respuesta es operativa, no una garantía retroactiva |
 | Anomalía de reloj **antes** de la evidencia | El reloj de Inventory retrocede o salta antes de `t0`/`FOR SHARE` | No se acredita `ABSENT_STABLE`; se registra la anomalía y se espera a un reloj verificado |
 | Anomalía de reloj **después** de la evidencia y antes del terminal | La evidencia se obtuvo con un reloj que luego cambió | Se invalida la evidencia pendiente; se reevalúa con el reloj corregido; si el salto es hacia adelante, se comprueba que no se haya escrito un terminal prematuro |
-| Anomalía de reloj en Orders | El reloj de Orders adelanta o atrasa el terminal | La guarda de B42 evita el terminal prematuro dentro de la misma sentencia, pero no corrige un reloj mal configurado; se detecta, se registra y se reintenta con el reloj verificado |
+| Anomalía de reloj en Orders | El reloj de Orders adelanta o atrasa el terminal | La guarda de B42 evita el terminal prematuro porque decide con `decision_time` posterior al lock, pero no corrige un reloj mal configurado; se detecta, se registra y se reintenta con el reloj verificado |
 
 #### Mitigaciones operativas
 
@@ -1540,8 +1645,8 @@ sequenceDiagram
     I->>IDB: outcome DEADLINE_PASSED sin reservas
     I->>IDB: COMMIT
     I-->>W: DEADLINE_PASSED
-    W->>ODB: UPDATE attempt Expired con None solo si UTC_TIMESTAMP() mayor o igual que T (reloj Orders); si no, Pending + next_attempt_at = T
-    Note over W,ODB: La condicion de deadline va dentro del mismo UPDATE que escribe Expired (B42), no en un SELECT previo
+    W->>ODB: SELECT attempt FOR UPDATE; SELECT UTC_TIMESTAMP(6) como decision_time; UPDATE Expired + None si decision_time >= T y el tuple/lease siguen vigentes; si no, Pending + next_attempt_at = T
+    Note over W,ODB: El lock se mantiene; decision_time se lee tras el lock y el predicado reservation_deadline <= decision_time va dentro del UPDATE que escribe Expired (B42), no en un SELECT previo
     Note over ODB: Si el INSERT no puede confirmarse, sigue Pending y se reintenta
 ```
 
@@ -1654,12 +1759,12 @@ sequenceDiagram
     O->>ODB: COMMIT
     Note over ODB: No es terminal: la incertidumbre se conserva
     W->>I: GetReservationRequest R, expiresAt (nunca ReserveStockBatch)
-    I->>IDB: SELECT request R FOR SHARE (o FOR UPDATE si plan B)
+    I->>IDB: SELECT request R FOR SHARE (o FOR UPDATE solo con decisión expresa)
     IDB-->>I: sin fila
     I-->>W: NOT_FOUND absence NOT_STABLE
     W->>ODB: sigue Releasing y Pending sin cerrar
     W->>I: reintento tras el deadline
-    I->>IDB: SELECT request R FOR SHARE (o FOR UPDATE si plan B), sin fila
+    I->>IDB: SELECT request R FOR SHARE (o FOR UPDATE solo con decisión expresa), sin fila
     I-->>W: NOT_FOUND absence STABLE
     W->>ODB: UPDATE intento Cancelled y reservationState None
     Note over W,ODB: Puede ocurrir con el reloj de Orders aun antes de expiresAt: Cancelled no decide por deadline; B41 impide un hold posterior
@@ -1729,7 +1834,7 @@ GetReservationRequest(reservationRequestId, expiresAt) ->
 
 - Sin efectos.
 - `expiresAt` es el deadline absoluto del snapshot del intento. Es imprescindible cuando la petición no existe: Inventory no tiene otra fuente para decidir si ya no puede aparecer.
-- `NOT_FOUND` se obtiene con lectura bloqueante `FOR SHARE` (o `FOR UPDATE` si T1 obliga al plan B) en el aislamiento y locking que T1–T4 deben demostrar (NO EJECUTADAS) (§2.2).
+- `NOT_FOUND` se obtiene con lectura bloqueante `FOR SHARE` (o `FOR UPDATE` solo con decisión expresa) en el aislamiento y locking que las sondas SQL de T1–T4a acreditan experimentalmente y que las pruebas de integración deberán confirmar; T4b sigue con ejecución pendiente (**NO EJECUTADA**) (§2.2).
 - `absence=STABLE` solo si `t0 := UTC_TIMESTAMP()` se capturó **antes** del `FOR SHARE` en la misma conexión, la lectura se completó, no hubo fila, no hubo timeout y `t0 >= expiresAt`.
 - `absence=NOT_STABLE` solo si la lectura se completó, no hubo fila y `DB now < expiresAt`. Una lectura no concluyente **nunca** produce `NOT_STABLE`.
 - `UNKNOWN` si hay timeout de lock, `lock wait timeout`, error de transporte o cualquier lectura no concluyente.
@@ -2076,7 +2181,7 @@ En esta tabla `now` es el reloj de base de datos de **Orders**. `originalRelease
 
 ### Clasificación terminal basada en la causa efectiva (B19/B37/B38)
 
-El terminal **no** se decide solo con el reloj. Para E-B (hubo hold y se cerró) se decide con `originalReleaseReason` (causa persistida) y `closingReason` (decisión de negocio). Para E-A (no hubo hold) `originalReleaseReason` es `null` por definición: la causa efectiva es la **evidencia E-A** (`REJECTED`, `DEADLINE_PASSED` o `ABSENT_STABLE`) más `closingReason`. Ninguna rama E-A exige `originalReleaseReason`.
+El terminal **no** se decide solo con el reloj. Para E-B (hubo hold y se cerró) se decide con `originalReleaseReason` (causa persistida) y `closingReason` (decisión de negocio). Para E-A (no hubo hold) `originalReleaseReason` es `null` por definición: la causa efectiva es la **evidencia E-A** (`REJECTED`, `DEADLINE_PASSED` o `ABSENT_STABLE`) más `closingReason`. Ninguna rama E-A exige `originalReleaseReason`. En esta sección, «reloj de Orders ≥ `expiresAt`» significa `decision_time` leído **después** del lock de la fila del intento y aplicado en el `UPDATE` que escribe el terminal (B42); no es una lectura previa ni el inicio de la sentencia que espera.
 
 **Regla previa de evidencia:** si hay **alguna línea terminal** y `originalReleaseReason=null`, el resultado es `UNKNOWN` + incidencia; no se terminaliza. Las reglas siguientes presuponen E-A (no hubo hold) o E-B (hubo hold y se cerró con motivo persistido).
 
@@ -2093,7 +2198,7 @@ El terminal **no** se decide solo con el reloj. Para E-B (hubo hold y se cerró)
 Reglas:
 
 - En E-A no existe `originalReleaseReason`: no se exige ni se inventa. La regla 3 solo aplica a E-B; la regla 5 aplica a E-A con `closingReason=deadline`.
-- `Expired` exige **siempre** que el reloj de Orders, comprobado dentro del mismo `UPDATE` que escribe el terminal, sea ≥ `expiresAt` (B42). Para E-B la causa es `originalReleaseReason ∈ {expired, deadline}`; para E-A la causa es `DEADLINE_PASSED`/`ABSENT_STABLE` con `closingReason=deadline`. Si el hold se cerró por `incident`, `explicit`, `integrity` o `cancelled`, o si Orders aún no alcanzó el deadline, **no** se escribe `Expired`.
+- `Expired` exige **siempre** que el reloj de Orders, con `decision_time` leído tras el lock de la fila del intento y aplicado en el mismo `UPDATE` que escribe el terminal, sea ≥ `expiresAt` (B42). Para E-B la causa es `originalReleaseReason ∈ {expired, deadline}`; para E-A la causa es `DEADLINE_PASSED`/`ABSENT_STABLE` con `closingReason=deadline`. Si el hold se cerró por `incident`, `explicit`, `integrity` o `cancelled`, o si Orders aún no alcanzó el deadline, **no** se escribe `Expired`.
 - El instante de recuperación no cambia la clasificación: un cierre por incidencia a las 10:10 y recuperado a las 10:20 sigue siendo `Failed(incident)`, no `Expired`.
 - La matriz de §1.11 enumera los motivos de negocio; esta tabla es la que resuelve la combinación con `originalReleaseReason` o con la evidencia E-A. Un `Expired` con un original distinto de `expired`/`deadline` es una violación de invariante.
 - Si el intento ya tenía `closingReason` decidido y el original lo contradice, se conserva el `closingReason` para auditoría y se registra la discrepancia; el terminal sigue esta tabla, nunca el reloj.
@@ -2131,7 +2236,7 @@ Reglas:
 | `ABSENT_STABLE` | `DB now >= expiresAt` | `Expired` + `None`; `closingReason=deadline` |
 | `ABSENT_STABLE` | `DB now < expiresAt` | Sin terminal: `Pending` o `ReleasePending`, reintento en `expiresAt`; discrepancia registrada |
 
-La evidencia de Inventory es necesaria pero no suficiente: la fila de §2.4 fija la autoridad del reloj de Orders. Si la evidencia E-A llega antes del deadline de Orders por desfase de relojes, no se terminaliza y se reevalúa cuando el reloj de Orders alcance `expiresAt`. La comprobación se incorpora al mismo `UPDATE` que escribe `Expired` (B42); no se hace un `SELECT` previo que la escritura posterior no repita.
+La evidencia de Inventory es necesaria pero no suficiente: la fila de §2.4 fija la autoridad del reloj de Orders. Si la evidencia E-A llega antes del deadline de Orders por desfase de relojes, no se terminaliza y se reevalúa cuando el reloj de Orders alcance `expiresAt`. La comprobación se incorpora al mismo `UPDATE` que escribe `Expired` con `decision_time` leído tras el lock de la fila (B42); no se hace un `SELECT` previo fuera de la transacción ni se usa `UTC_TIMESTAMP()` en el `UPDATE` para decidir el deadline.
 
 El terminal resultante se expone con el `reason` público de §4.7: `Failed(stock_rejected)` → `stock_rejected`; `Failed(incident)` → `incident`; `Expired` → `expired`; `Cancelled` → `cancelled`. `originalReleaseReason` y `closingReason` permanecen internos (B36).
 
@@ -2252,7 +2357,7 @@ Punto de control para el bloque 02:
 
 # 6. Pruebas necesarias
 
-> **Estado de T1–T4: NO EJECUTADAS.** Las pruebas marcadas `(NO EJECUTADA)` no son evidencia y no pueden citarse como aprobación. Su especificación ejecutable está en §2.2.1. El resto de la tabla son pruebas que deben implementarse cuando se apruebe el plan; esta revisión no las ejecuta.
+> **Estado de T1–T4: no aprobadas por esta revisión.** **T1–T4a = sondas SQL ejecutadas** (evidencia experimental del diseño, con tablas `probe_*` y SQL directo; no son pruebas de integración de la aplicación y no validan adaptadores ni el mapeo a `UNKNOWN`). **T4b = NO EJECUTADA.** Ninguna de las dos categorías aprueba el Bloque 01. Las pruebas marcadas `(NO EJECUTADA)` no se citan como aprobación. Su especificación ejecutable está en §2.2.1. El resto de la tabla son pruebas que deben implementarse cuando se apruebe el plan; esta revisión no las ejecuta.
 
 | Prueba | Escenario | Técnica | Assertions clave |
 |---|---|---|---|
@@ -2272,18 +2377,20 @@ Punto de control para el bloque 02:
 | `ReservationRequestReplayTest` | Misma identidad y huella | Inventory real | IDs originales; sin filas nuevas; estado actual |
 | `ReservationFingerprintConflictTest` | Identidad repetida con otra huella | Inventory real | 409; sin reservas nuevas; stock intacto |
 | `FingerprintConflictRunbookTest` | Conflicto y remediación | Inventory real | Intento `Pending` con `reservation_blocker=fingerprint_conflict` (público `blocker=incident`); liberación; `Failed(incident)`; nunca `Failed` automático |
-| `AbsenceProofUncommittedInsertTest` | T1: inserción sin commit | `pcntl_fork` + `data_lock_waits` | **(NO EJECUTADA)** La lectura espera; no devuelve `NOT_FOUND` antes |
-| `AbsenceProofNoLateReservationTest` | T2: tras `NOT_FOUND` estable | Carrera + intento de inserción vencida | **(NO EJECUTADA)** Ninguna reserva válida aparece después |
-| `AbsenceProofLockTimeoutTest` | T3: lock wait agotado | `innodb_lock_wait_timeout=1` | **(NO EJECUTADA)** Resultado `UNKNOWN`; no cierra |
+| `AbsenceProofUncommittedInsertTest` | T1: inserción sin commit | `pcntl_fork` + `data_lock_waits`, SQL directo y `probe_*` | **(SONDA SQL EJECUTADA; no es integración ni aprobación)** La lectura espera; no devuelve `NOT_FOUND` antes; ve la fila tras `COMMIT` y ausencia tras `ROLLBACK` |
+| `AbsenceProofNoLateReservationTest` | T2: tras `NOT_FOUND` estable | Carrera + intento de inserción vencida, SQL directo y `probe_*` | **(SONDA SQL EJECUTADA; no es integración ni aprobación)** Ninguna reserva válida aparece después, en los escenarios de intento posterior, inserción en vuelo y cancelación temprana |
+| `AbsenceProofLockTimeoutTest` | T3: lock wait agotado (y deadlock real como control) | `innodb_lock_wait_timeout=1`, SQL directo y `probe_*` | **(SONDA SQL EJECUTADA; no es integración ni aprobación)** Timeout real (1205) y deadlock real (1213); no hay ausencia falsa ni mutaciones; una transacción nueva lee tras liberar el lock. **El mapeo de aplicación a `UNKNOWN` no se demuestra aquí** |
 | `AbsenceBeforeDeadlineIsNotStableTest` | `NOT_FOUND` con `now < expiresAt` | Inventory real | `absence=NOT_STABLE`; no cierra |
 | `DeadlineCheckUnderLockWaitTest` | Llega antes, locks después | Dos transacciones | `DEADLINE_PASSED`; sin reservas |
-| `DeadlineCheckLockWaitCrossesDeadlineTest` | T4a: la petición llega antes de `E`, espera el lock de stock y lo obtiene después | Dos conexiones + `pcntl_fork`; espera real o reloj de sesión | **(NO EJECUTADA)** La comprobación posterior a los locks da `>= E`; `DEADLINE_PASSED`; sin reservas (B49/T4) |
-| `ExpiredGuardLockWaitCrossesDeadlineTest` | T4b: el `UPDATE` de `Expired` empieza antes de `E` y espera el lock de la fila del intento hasta después | Dos conexiones + `pcntl_fork`; `SET timestamp` por sesión | **(NO EJECUTADA)** Primera sentencia: 0 filas, sin terminal; reintento tras `E`: 1 fila, `Expired + None`; nunca terminal prematuro (B42/B49/T4) |
+| `DeadlineCheckLockWaitCrossesDeadlineTest` | T4a: la petición llega antes de `E`, espera el lock de stock y lo obtiene después | Dos conexiones + `pcntl_fork`; SQL directo y `probe_*`; espera real o reloj de sesión | **(SONDA SQL EJECUTADA; no es integración ni aprobación)** La comprobación posterior a los locks da `>= E`; `DEADLINE_PASSED`; sin reservas (B49/T4a) |
+| `ExpiredGuardLockWaitCrossesDeadlineTest` | T4b: la transición a `Expired` espera el lock de la fila del intento y decide después con `decision_time`; ambos orígenes | Dos conexiones + `pcntl_fork`; `SET timestamp` por sesión; lock retenido | **(NO EJECUTADA)** `decision_time` se lee tras el lock; la primera transición posterior afecta 1 fila y escribe `Expired`; controles negativos (status/lease/estado/`closing_reason`) y `decision_time < E`: 0 filas; nunca terminal prematuro (B42/B49/T4b) |
+| `ExpiredGuardStaleTupleControlTest` | T4b control: status, `reservation_state`, `closing_reason` o lease cambian antes de que B adquiera el lock | Dos conexiones + `pcntl_fork` | El `UPDATE` afecta 0 filas; no se escribe `Expired`/`None`/`Released`; se conserva el estado autoritativo (B42) |
+| `ExpiredGuardNoPrematureTerminalTest` | T4b control: `decision_time < E`, sin espera o con una espera que no cruza `E` | Reloj de sesión + MySQL real | 0 filas; el intento no cambia; `next_attempt_at=E`; no hay terminal prematuro (B42/B49) |
 | `AbsenceClockCapturedBeforeReadTest` | B48: lectura sin fila antes de `E`, inserción válida antes de `E`, reloj capturado después de `E` | `pcntl_fork` + conexiones independientes; instrumentación del orden | Con `t0` después del `FOR SHARE` se produciría un `STABLE` falso; con `t0` antes, no hay `STABLE` y la inserción válida se rechaza o se ve; nunca `Cancelled + None` falso (B48) |
 | `DeadlinePassedBeforeOrdersDeadlineTest` | Inventory devuelve `DEADLINE_PASSED` con su reloj vencido, pero el reloj de Orders aún < `expiresAt` | Relojes manipulados por conexión | No se escribe `Expired`; sigue `Pending` con `next_attempt_at=expiresAt`; discrepancia registrada (B37/B38) |
 | `AbsentStableBeforeOrdersDeadlineTest` | Inventory devuelve `NOT_FOUND STABLE`, pero Orders aún < `expiresAt` | Relojes manipulados | No se escribe `Expired`; sigue `Pending`/`ReleasePending`; nunca se inventa ausencia en Orders (B37/B38) |
 | `ClockSkewTerminalAuthorityTest` | Inventory `10:15:02` con `DEADLINE_PASSED`; Orders `10:14:58`; después Orders alcanza `10:15:00` | Dos conexiones con reloj controlado | Primero no terminaliza; al alcanzar Orders el deadline escribe `Expired + None`; métrica `clock_skew_detected` (B38) |
-| `ExpiredGuardUsesOrdersClockTest` | Intento con evidencia E-A y guarda de escritura `Expired` | MySQL real + fork | La guarda incluye `reservation_deadline <= UTC_TIMESTAMP()`; con el reloj de Orders anterior afecta 0 filas (B37/B38) |
+| `ExpiredGuardUsesOrdersClockTest` | Intento con evidencia E-A y guarda de escritura `Expired` | MySQL real + fork | La guarda `reservation_deadline <= :decision_time` está en el `UPDATE`; con `decision_time` anterior al deadline afecta 0 filas (B37/B38/B42) |
 | `RequestRowInsertedBeforeStockLocksTest` | Orden de inserción y locks | Instrumentación + concurrencia | La fila existe antes de los locks |
 | `LostResponseTest` | Inventory commitea y se pierde respuesta | Decorador que delega y lanza timeout | `Pending`; replay original; sin duplicar; `next_attempt_at` fijado |
 | `ReplayNeverPromotesClosedHoldTest` | Replay devuelve líneas terminales | Inventory real + worker | No escribe `Active`; terminal según §5.3; mixto `ACTIVE`/terminal → `UNKNOWN` (B23) |
@@ -2347,7 +2454,7 @@ Punto de control para el bloque 02:
 | `CancelledNoneBeforeOrdersDeadlineTest` | Inventory adelantado respecto a Orders (`t_I >= E > t_O`), cancelación sin hold; caso de desfase, no ruta normal | Relojes manipulados por conexión + `pcntl_fork` | `Cancelled + None`; no `Expired`; no se exige el reloj de Orders para cancelar; se registra el desfase (B41/B50) |
 | `NoLateHoldAfterStableAbsenceTest` | Tras `ABSENT_STABLE` con cancelación, se intenta una reserva tardía para la misma identidad | `pcntl_fork`, dos conexiones, `performance_schema.data_lock_waits`, MySQL real | El intento permanece `Cancelled + None`; la petición tardía recibe `DEADLINE_PASSED` o es rechazada sin hold; ninguna reserva válida aparece después (B41/T2) |
 | `StableAbsenceWaitsForInflightInsertTest` | Inserción de la misma identidad sin confirmar durante la cancelación | `pcntl_fork` + lock retenido | La lectura no devuelve `ABSENT_STABLE`; espera, ve la fila si confirma, o `UNKNOWN` si agota el lock; nunca `Cancelled + None` con la inserción en vuelo (B41/T1) |
-| `ExpiredGuardSameStatementTest` | HTTP y worker intentan escribir `Expired` con el reloj de Orders anterior a `expiresAt` | MySQL real + fork | La guarda `reservation_deadline <= UTC_TIMESTAMP()` está en el mismo `UPDATE`; afecta 0 filas; no hay terminal; `next_attempt_at=expiresAt`; métrica de desfase (B42) |
+| `ExpiredGuardSameStatementTest` | HTTP y worker intentan escribir `Expired` con `decision_time` anterior a `expiresAt` | MySQL real + fork | La guarda `reservation_deadline <= :decision_time` está en el mismo `UPDATE`; afecta 0 filas; no hay terminal; `next_attempt_at=expiresAt`; métrica de desfase (B42) |
 | `StatusReservationStateContractTest` | `awaiting_payment + active`, `releasing + pending` y terminales | HTTP real + presentador | `awaiting_payment + active` es `200` sin `reason`; `releasing + pending` es `202`; terminal + `none/released` lleva `reason`; no se serializan campos internos (B43) |
 | `CancelledWithIncidentReleaseReasonTest` | `closingReason=cancelled` y `originalReleaseReason=incident` | Integración Inventory + Orders | Terminal `Cancelled + Released`; `reason=cancelled`; se conserva `originalReleaseReason=incident`; métrica `checkout_cancelled_with_incident_release`; nunca `Failed(incident)` (B44) |
 | `RecoveryWorkerHeartbeatTest` | Worker parado con intentos no terminales | Reloj + heartbeat manipulado | Alerta `checkout_recovery_worker_down`; ningún intento se terminaliza ni se libera; el runbook no sustituye al worker (B45) |
@@ -2365,7 +2472,7 @@ Punto de control para el bloque 02:
 | `MissingCommercialSnapshotBlocksCheckoutTest` | Pedido legacy sin snapshot (bloque 02) | HTTP/aplicación | Checkout rechazado antes de Inventory; no backfill; política de recuperación pendiente Block 02 (R49) |
 | `LateCaptureUsesAttemptSnapshotTest` | Captura tardía de un intento antiguo | Bloque 02 | El reembolso usa el snapshot del intento, no el pedido actual; no confirma el pedido (B47-B-1) |
 
-Todas las pruebas de persistencia y concurrencia se ejecutan sobre MySQL real, con conexiones independientes y `DB::purge()/reconnect()` en los hijos. Los mocks solo simulan fallos de transporte. T1–T4 no se sustituyen por SQLite ni por mocks; si T1 falla bajo `READ COMMITTED`, se repite la batería con `REPEATABLE READ` y `FOR UPDATE`/`FOR SHARE`. Las pruebas de reloj usan `SET timestamp` por conexión; `SYSDATE()` no se usa para decidir deadlines. T1–T4 están **NO EJECUTADAS** y no se declaran superadas por esta tabla.
+Todas las pruebas de persistencia y concurrencia se ejecutan sobre MySQL real, con conexiones independientes y `DB::purge()/reconnect()` en los hijos. Los mocks solo simulan fallos de transporte. No se sustituyen T1–T4a ni T4b por SQLite ni por mocks; si T1 falla bajo `READ COMMITTED`, se detiene la batería T1–T4a y no se cambia de aislamiento ni de locking sin una decisión expresa (§2.2.1). Las pruebas de reloj usan `SET timestamp` por conexión; `SYSDATE()` no se usa para decidir deadlines. En T4b, `decision_time` debe leerse después del lock; un valor capturado antes de la espera invalida la prueba. T1–T4a constan como sondas SQL ejecutadas (evidencia experimental del diseño, no integración de aplicación) y T4b está **NO EJECUTADA**; esta tabla no las declara superadas.
 
 ### Drills operativos de failover y reloj (no son pruebas técnicas)
 
@@ -2375,7 +2482,7 @@ Todas las pruebas de persistencia y concurrencia se ejecutan sobre MySQL real, c
 
 # 7. Cambios documentales: aplicados en esta revisión y pendientes
 
-Task008 general se actualiza en esta revisión para recoger B46, B47-B, B50-A y B51. Los documentos de arquitectura, ADR y contratos implementados **no se modifican** mientras la decisión no se implemente: las filas siguientes indican el cambio que deberá aplicarse en la fase correspondiente.
+Task008 general se actualiza en esta revisión para recoger B42/B49 y las nuevas expectativas de T4b, además de B46, B47-B, B50-A y B51. La arquitectura y el ADR reciben únicamente la nota v14 del protocolo post-lock; los contratos implementados **no se modifican** mientras la decisión no se implemente: las filas siguientes indican el cambio que deberá aplicarse en la fase correspondiente.
 
 | Archivo | Sección | Cambio |
 |---|---|---|
@@ -2389,17 +2496,20 @@ Task008 general se actualiza en esta revisión para recoger B46, B47-B, B50-A y 
 | `docs/architecture/guest-checkout-and-payments.md` | §3, §4 (v11) | Captura de `t0` antes del `FOR SHARE`; semántica de `UTC_TIMESTAMP()` en P y en la guarda de `Expired`; T4; supuesto de reloj/failover y alcance real de `Cancelled + None` |
 | `docs/architecture/guest-checkout-and-payments.md` | §3, §4, §10 (v12) | B46: `reason=effectiveReleaseReason` en `stock_released`; B47-B: checkout deshabilitado hasta el snapshot del bloque 02 y prohibición de backfill; B50-A: failover como riesgo residual y supuestos operativos; B51: `stale`/`warning`/`critical` separados; T1–T4 como condición NO EJECUTADA |
 | `docs/architecture/guest-checkout-and-payments.md` | §2.1–2.4, §7, §10 (v13) | B47-B-1: terminología captura/copia; el intento copia líneas, precios, moneda, totales y `lineRevision` sin leer `product_prices`; validación de igualdad antes del `COMMIT`; total de línea y `lineRevision` en el snapshot |
+| `docs/architecture/guest-checkout-and-payments.md` | §4 (v14) | La transición a `Expired` adquiere el lock de la fila del intento, lee `decision_time` después del lock y conserva `reservation_deadline <= :decision_time` en el `UPDATE`; no se decide con el inicio de la sentencia que espera |
 | `docs/architecture/guest-checkout-and-payments.md` | nueva § | `Idempotency-Key`, persistencia del 409, runbook de conflicto, contrato público de `blocker` y `reason`, contrato `status`/`reservationState`, runbook de estancamiento y verificación posterior |
 | `docs/adr/006-guest-checkout-and-cross-context-coordination.md` | §3–4 | Identidad, huella, deadline, ausencia demostrable, orden de locks, `None`/`Released`, cierre por política, motivo efectivo persistido, guardas por tuple completo, lease inicial del creador, `closeLockedRequest`, UUIDv5, replay literal del 409 solo con la misma huella, autoridad del reloj de Orders para `Expired`, vector dorado literal y runbook de estancamiento |
 | `docs/adr/006-guest-checkout-and-cross-context-coordination.md` | §3–4 (v10) | Demostración de ausencia estable y no aparición tardía; guarda única de `Expired`; precedencia de cancelación sobre incidencia; operativa de worker parado/Inventory caído/lock prolongado |
 | `docs/adr/006-guest-checkout-and-cross-context-coordination.md` | §3–4 (v11) | Orden de `t0` antes del `FOR SHARE`; semántica de `UTC_TIMESTAMP()` y esperas de lock; supuesto de misma primaria/reloj y failover; alcance temporal de `Releasing` |
 | `docs/adr/006-guest-checkout-and-cross-context-coordination.md` | §3–4 (v12) | B46: `reason=effectiveReleaseReason`; B47-B: checkout deshabilitado y snapshot del bloque 02; B50-A: failover como riesgo residual; B51: `stale`/`warning`/`critical`; T1–T4 como condición NO EJECUTADA |
 | `docs/adr/006-guest-checkout-and-cross-context-coordination.md` | §2.1 (v13) | B47-B-1: propiedad y puntos de captura del snapshot, copia validada del intento, prohibición de backfill y pendiente de pedidos legacy; estado del ADR actualizado |
+| `docs/adr/006-guest-checkout-and-cross-context-coordination.md` | §4 (v14) | La decisión de `Expired` usa el reloj de Orders leído después del lock de la fila del intento; el predicado de deadline permanece en la escritura condicional (B42/B49) |
 | `docs/architecture/inventory-integration-events.md` | §4.4 (B46 aprobado) | Documentar `reason=effectiveReleaseReason` en `stock_released` v1: opcional en el esquema, obligatorio en eventos nuevos, ausencia histórica = desconocido; no se modifica el payload implementado hasta la fase de implementación |
 | `docs/tasks/008-guest-checkout-payments-and-orders.md` | §2, 3, 5, 6, 7, 9, 11 (v10) | Supuestos de B41–B47; corregir FR-16; `Pending`; `Cancelled`; conflictos; idempotencia; orden de replay; 409 histórico; clasificación del replay; lease inicial; frontera de pagos; pruebas de cancelación temprana, guarda de `Expired` y contrato `status`/`reservationState` |
 | `docs/tasks/008-guest-checkout-payments-and-orders.md` | §2, 3, 5, 6, 7, 9, 11 (v11) | Supuestos de B48–B50; T1–T4; captura de `t0`; semántica de `UTC_TIMESTAMP()`; límite operativo de `Releasing`; failover y reloj |
 | `docs/tasks/008-guest-checkout-payments-and-orders.md` | §2, 7, 8, 9, 11, 12, 13 (v12) | B46: `reason` en `stock_released`; B47-B: checkout deshabilitado y snapshot del bloque 02; B50-A: riesgo residual y drills; B51: alertas `stale`/`warning`/`critical`; T1–T4 NO EJECUTADAS |
 | `docs/tasks/008-guest-checkout-payments-and-orders.md` | §2, 5, 7, 8.2, 8.3, 8.4, 11, 12, 13 (v13) | B47-B-1 resuelta: el pedido captura en creación/reemplazo, el intento copia y valida antes del `COMMIT` sin repreciar; AC-40; pedidos legacy sin snapshot bloqueados y política pendiente para el bloque 02; riesgo de precio antiguo documentado |
+| `docs/tasks/008-guest-checkout-payments-and-orders.md` | §9, §11, §13 (v14) | T4b: la guarda de `Expired` usa `decision_time` post-lock y la primera transición posterior al lock escribe el terminal; controles negativos de tuple/lease; T4b sigue NO EJECUTADA |
 | `docs/project/requirements.md` | FR-16, FR-17 (v13) | B47-B-1: intento creado antes de Inventory en estado no pagable, copia del snapshot comercial sin reprecio, terminal `cancelled`; captura solo en creación del pedido y reemplazo de líneas; Payments usa solo el total del intento |
 | `docs/project/acceptance-criteria.md` | AC-32, AC-39, AC-40 (v13) | B47-B-1: AC-32 con copia sin reprecio; AC-39 con copia del snapshot; AC-40 nueva para captura/copia, validación y ausencia de backfill |
 | `docs/architecture/domain-model.md` | §2, §4, §7 (v13) | B47-B-1: `OrderLine` con total de línea; `CheckoutAttempt` con copia inmutable del snapshot y `lineRevision`, sin consultar `product_prices`; captura única en el pedido |
@@ -2413,6 +2523,8 @@ Task008 general se actualiza en esta revisión para recoger B46, B47-B, B50-A y 
 ---
 
 # 8. Cambios entre versiones
+
+> Las entradas de esta sección son **históricas**: describen lo que cambió en cada versión. Las menciones a un «plan B» o a «T1–T4 NO EJECUTADAS» reflejan el estado de esas versiones y no el procedimiento vigente. El procedimiento actual si T1 falla es el de §2.2.1: detener la batería T1–T4a y no cambiar aislamiento ni locking sin una decisión expresa.
 
 ## 8.1 v2 → v3
 
@@ -2525,7 +2637,7 @@ Task008 general se actualiza en esta revisión para recoger B46, B47-B, B50-A y 
 | v10 | v11 | Motivo |
 |---|---|---|
 | `ABSENT_STABLE` no fijaba si `t0` se capturaba antes o después del `FOR SHARE` | §1.4: `t0` antes, sentencias consecutivas y contraejemplo del intercalado; B48 | B48 |
-| La comprobación de deadline no fijaba la semántica de `UTC_TIMESTAMP()` ni el riesgo de una comprobación dentro de la sentencia que espera locks | §2.3: `UTC_TIMESTAMP()` al inicio de sentencia, no de transacción; P en sentencia separada; guarda de `Expired` conservadora; `SYSDATE()` prohibido; T4 | B49 |
+| La comprobación de deadline no fijaba la semántica de `UTC_TIMESTAMP()` ni el riesgo de una comprobación dentro de la sentencia que espera locks | §2.3: `UTC_TIMESTAMP()` al inicio de sentencia, no de transacción; P en sentencia separada; guarda de `Expired` conservadora; `SYSDATE()` prohibido; T4 (la semántica conservadora de `Expired` se sustituye en v14 por `decision_time` post-lock) | B49 |
 | `Cancelled + None` antes del deadline de Orders se presentaba sin distinguir la ruta normal del desfase de relojes; `Releasing` no tenía alcance temporal explícito | §1.4/§1.13: el caso temprano exige desfase/failover; sin máximo garantizado en `Releasing`; B50 | B50 |
 | No había supuesto explícito de failover ni de reloj monótono para la evidencia de ausencia | §2.4: misma primaria, NTP slew, invalidación de evidencia, mitigaciones y R42; B50 | B50 |
 | T1–T3 no cubrían una espera de lock que cruza `E` | §2.2: T4 con dos caminos (P y `Expired`), §6: dos pruebas, §10.2 y §11 actualizados | B49 |
@@ -2550,14 +2662,24 @@ Task008 general se actualiza en esta revisión para recoger B46, B47-B, B50-A y 
 | FR-17, AC-32, `architecture.md`, ADR 006, `guest-checkout-and-payments.md` y `domain-model.md` no distinguían captura de copia ni incluían `lineRevision`/total de línea | Terminología captura/copia, `lineRevision` y totales por línea en los ocho documentos; validación de igualdad y consistencia aritmética (`lineTotal = quantity × unitPrice`, `orderTotal = Σ lineTotal`, moneda única); ADR 006 añade §2.1 con la propiedad del snapshot; se añade AC-40 | B47-B-1 |
 | R46 describía la frontera sin resolver como riesgo y no existía riesgo de precio antiguo ni de pedidos legacy | R46 pasa a riesgo de negocio aceptado (precio antiguo encadenado); se añaden R49 (pedidos legacy) y R50 (divergencia de la copia); se añaden I60/I61 y las pruebas de captura/copia/validación | B47-B-1 |
 
+## 8.12 v13 → v14
+
+| v13 | v14 | Motivo |
+|---|---|---|
+| La guarda de `Expired` usaba `reservation_deadline <= UTC_TIMESTAMP()` dentro del `UPDATE`; si la sentencia empezaba antes de `E` y esperaba el lock, el valor de inicio de sentencia era anterior a `E` y afectaba 0 filas | §1.9 y §2.4: protocolo post-lock — `SELECT ... FOR UPDATE`, `SELECT UTC_TIMESTAMP(6)` en sentencia independiente tras el lock, y `UPDATE` con `reservation_deadline <= :decision_time` y las guardas de tuple/lease; el lock se mantiene hasta el `COMMIT` | B42 |
+| B49 describía la guarda de `Expired` como conservadora por el inicio de sentencia y T4b esperaba 0 filas en el primer intento | §2.3: se distingue Inventory (P, sentencia posterior a los locks) de Orders (`decision_time` posterior al lock); la limitación de inicio de sentencia desaparece para `Expired`; T4b espera 1 fila en la primera transición posterior al lock | B49 |
+| T4b solo cubría `AwaitingPayment + Pending` y no tenía controles de tuple obsoleto | §2.2.1: T4b cubre `AwaitingPayment + Pending` y `Releasing + ReleasePending`, exige espera observable, `decision_time >= E`, y añade controles negativos de status, lease, `reservation_state`, `closing_reason` y deadline no vencido; §6 añade `ExpiredGuardStaleTupleControlTest` y `ExpiredGuardNoPrematureTerminalTest` | T4b/B42 |
+| R35/R43 no distinguían entre `SELECT` previo, `UTC_TIMESTAMP()` en el `UPDATE` y `decision_time` pre-lock | §9: R35/R43 actualizadas y se añaden R51 (implementación incorrecta del protocolo) y R52 (tuple obsoleto durante la espera) | B42/B49 |
+| I44/I53 describían la guarda con `UTC_TIMESTAMP()` y la semántica conservadora | §11: I44 exige `:decision_time` post-lock y guardas de tuple/lease; I53 distingue P y `Expired`; se añaden I62 (lock mantenido hasta el `COMMIT`) e I63 (0 filas si el tuple ya no coincide); §11 y §12 actualizan la trazabilidad | B42/B49 |
+
 ---
 
 # 9. Riesgos abiertos
 
 | ID | Riesgo | Impacto | Mitigación |
 |---|---|---|---|
-| R1 | T1 no se cumple bajo READ COMMITTED (probable por la ausencia de gap locks) | La prueba de ausencia no es válida | Plan B: REPEATABLE READ + `FOR UPDATE`/`FOR SHARE`, que pasaría a ser principal; no aprobar sin T1–T4 |
-| R2 | Gap locks bajo REPEATABLE READ | Latencia y falsos timeouts | Aislamiento fijado y probado; plan B acotado |
+| R1 | T1 no se cumple bajo READ COMMITTED (probable por la ausencia de gap locks) | La prueba de ausencia no es válida | **Detener la batería T1–T4a**, registrar conexiones/locks/comportamiento, revisar el diseño y presentar una estrategia alternativa sujeta a decisión expresa; no cambiar a `REPEATABLE READ` ni a `FOR UPDATE`/`FOR SHARE` automáticamente. No aprobar sin T1–T4a con la estrategia aprobada |
+| R2 | Gap locks bajo REPEATABLE READ | Latencia y falsos timeouts | Solo aplica si una decisión expresa aprueba esa estrategia; aislamiento fijado y probado con la batería T1–T4a completa; ninguna adopción automática |
 | R3 | Worker de recuperación no operativo (hoy solo `artisan serve`) | Intentos `Pending` sin resolver | Prerrequisito operativo; alerta si no corre |
 | R4 | No existe `lineRevision` ni persistencia de coordinación | Snapshot inconsistente | Incluirlo en el plan del bloque |
 | R5 | Columna generada única | Migración y compatibilidad | Aprobación explícita; estados enumerados en §5.6 |
@@ -2589,8 +2711,8 @@ Task008 general se actualiza en esta revisión para recoger B46, B47-B, B50-A y 
 | R31 | Un desfase de reloj retrasa `Expired` después de que Inventory ya venció el deadline | Intento `Pending` más tiempo del previsto | §2.4: reintento en `expiresAt` del reloj de Orders, métrica `clock_skew_detected` y alerta de §1.13 |
 | R32 | La intervención manual terminaliza sin E-A/E-B o libera un hold no localizado | Estado inventado o stock liberado a ciegas | Runbook §1.13 con evidencias obligatorias y prohibiciones; `ManualRecoveryRequiresEvidenceTest` |
 | R33 | Una implementación deriva el namespace o serializa distinto y el vector dorado no lo detecta | Huellas/IDs divergentes silenciosos | Valores literales en §4.5/§4.6.1; `FingerprintGoldenVectorTest` y `ReservationIdGoldenVectorTest` contra resultados fijos |
-| R34 | Se escribe `Cancelled + None` y después aparece un hold válido para la misma identidad | Terminal falso y stock reservado | Demostración B41: inserción primero, comprobación de deadline tras locks, lectura bloqueante que T1/T2 deben demostrar y comprobación tras lock que T4 debe demostrar (**NO EJECUTADAS**); `NoLateHoldAfterStableAbsenceTest`, `AbsenceClockCapturedBeforeReadTest` |
-| R35 | La guarda de `Expired` se ejecuta en un `SELECT` previo y la escritura posterior no vuelve a comprobar el reloj | Terminal prematuro por desfase | Guarda dentro del mismo `UPDATE` en HTTP y worker; `ExpiredGuardSameStatementTest` (B42) |
+| R34 | Se escribe `Cancelled + None` y después aparece un hold válido para la misma identidad | Terminal falso y stock reservado | Demostración B41: inserción primero, comprobación de deadline tras locks, lectura bloqueante que las sondas SQL de T1/T2 acreditan experimentalmente y comprobación tras lock que la sonda de T4a acredita experimentalmente (no son pruebas de integración; T4b **NO EJECUTADA**); `NoLateHoldAfterStableAbsenceTest`, `AbsenceClockCapturedBeforeReadTest` |
+| R35 | La guarda de `Expired` se ejecuta en un `SELECT` previo, usa `UTC_TIMESTAMP()` directamente en el `UPDATE` o usa un `decision_time` capturado antes de esperar el lock | Terminal prematuro, o retraso sistemático cuando la espera cruza el deadline | Protocolo post-lock de §2.4: lock de fila, `decision_time` posterior en sentencia independiente, guarda `reservation_deadline <= :decision_time` en el mismo `UPDATE`; `ExpiredGuardSameStatementTest`, T4b (B42) |
 | R36 | El contrato público confunde `status` con `reservationState` o expone campos internos | Cliente interpreta mal el estado; fuga de contrato | Tabla §4.7, valores cerrados, `StatusReservationStateContractTest` (B43) |
 | R37 | `closingReason=cancelled` con `originalReleaseReason=incident` se convierte en `Failed` o pierde auditoría | Métricas y terminal incorrectos | Precedencia §5.3, conservar ambos valores, métrica y `CancelledWithIncidentReleaseReasonTest` (B44) |
 | R38 | El worker está parado o Inventory falla de forma persistente y nadie lo distingue de un backoff | Intento bloqueado indefinidamente | Heartbeat, `stale` por muestras sucesivas, `warning`/`critical` por deadline, tabla de señales y runbook §1.13 (B45/B51) |
@@ -2598,14 +2720,16 @@ Task008 general se actualiza en esta revisión para recoger B46, B47-B, B50-A y 
 | R40 | Se habilitan intentos reales antes del snapshot comercial y se intenta rellenar después | Precio histórico perdido e inmutabilidad rota | B47-B: checkout deshabilitado hasta el bloque 02; copia completa del snapshot del pedido y validación antes del `COMMIT` (B47-B-1); prohibición de backfill |
 | R41 | El reloj de Inventory retrocede después de una ausencia estable | La comprobación de deadline podría aceptar una petición posterior | NTP en modo slew, alerta de salto hacia atrás y tratamiento como incidencia; una ausencia estable no se usa si el reloj no es monotónico (B41/B50) |
 | R42 | Failover de MySQL entre la lectura de ausencia y la escritura del terminal, con una primaria de reloj distinto; failover después de la evidencia o después del terminal | Evidencia de ausencia inválida y posible hold tardío; terminal prematuro o reconciliación manual | B50-A: riesgo residual aceptado sin fencing; supuestos §2.4; invalidación de evidencias pendientes, relectura en la primaria actual, `UNKNOWN` si no se verifica, monitorización, runbook y drills operativos |
-| R43 | `UTC_TIMESTAMP()` se confunde con `SYSDATE()` o con el inicio de transacción, o la comprobación se incrusta en la sentencia que espera locks | Aceptación de una reserva vencida o terminal prematuro | §2.3: sentencia separada tras los locks; `SYSDATE()` prohibido; T4 y `ExpiredGuardSameStatementTest` (B49) |
+| R43 | `UTC_TIMESTAMP()` se confunde con `SYSDATE()` o con el inicio de transacción, o la comprobación se incrusta en la sentencia que espera locks | Aceptación de una reserva vencida o terminal prematuro | §2.3: P usa una sentencia separada tras los locks; `Expired` usa `decision_time` post-lock; `SYSDATE()` prohibido; T4a/T4b y `ExpiredGuardSameStatementTest` (B49) |
 | R44 | `stale` se calcula con una ventana/intervalo inadecuados o con `updated_at` que cambia por claims/lease/backoff | Falso positivo (alerta ruidosa) o falso negativo (intento bloqueado sin alerta) | Muestras externas, tupla de progreso, `stale_window`/`stale_min_samples` configurables y prueba de que claim/lease/backoff no tocan `updated_at`; sin muestras suficientes = `UNKNOWN` (B51) |
 | R45 | `warning`/`critical` se emiten para intentos que progresan y generan fatiga operativa | Alertas ignoradas o escalado tardío | Son señales de deadline, no de estancamiento; deduplicación, inhibición de `warning` por `critical`, renotificación limitada y escalado definido; no se silencian indefinidamente (B51) |
 | R46 | Precio antiguo aceptado: un pedido conserva su snapshot y los intentos encadenados lo reutilizan aunque `product_prices` haya cambiado | Cobro con un precio que ya no es el vigente, con impacto comercial y de atención al cliente | Riesgo de negocio **aceptado** en B47-B-1: el único refresco es un reemplazo explícito de líneas; no hay edad máxima ni revalidación automática en el MVP. Se documenta y se revisa si cambian las condiciones de negocio |
 | R47 | Un productor nuevo omite `reason` aunque el esquema lo permita y la auditoría queda incompleta | Pérdida de causa en eventos nuevos | B46 lo exige en eventos nuevos; prueba de payload y revisión de mapper; el esquema opcional es solo compatibilidad histórica |
-| R48 | T1–T4 no se ejecutan y la garantía de ausencia estable se trata como aprobada por diseño | Terminal falso con hold tardío | Estado **NO EJECUTADA** explícito; no aprobar la decisión 6 de §10.2 sin las cuatro pruebas y su evidencia; SQLite/mocks no sustituyen |
+| R48 | T1–T4a se tratan como aprobación o como pruebas de integración, o T4b no se ejecuta y la garantía temporal se da por cerrada | Terminal falso con hold tardío o terminal prematuro sin evidencia | Estado explícito: T1–T4a son sondas SQL ejecutadas (evidencia experimental del diseño, no integración de aplicación), T4b **NO EJECUTADA**; no aprobar la decisión 6 de §10.2 sin pruebas de integración de T1–T4a y sin la ejecución de T4b; SQLite/mocks no sustituyen |
 | R49 | Pedidos creados antes de la política de snapshot sin datos comerciales completos | Checkout imposible o, si se rellena, precio histórico falso | No son checkoutables y se rechazan antes de Inventory; prohibido el backfill con precios actuales; la política de recuperación (reemplazo explícito o pedido nuevo) queda pendiente para el bloque 02 |
 | R50 | La copia del intento no coincide con el snapshot del pedido (total, moneda, líneas o `lineRevision`) o no cumple la aritmética (`lineTotal = quantity × unitPrice`, `orderTotal = Σ lineTotal`) | Cobro por un importe distinto del aceptado o auditoría incoherente | Validación de igualdad y consistencia aritmética antes del `COMMIT`; si falla, se aborta sin llamar a Inventory, se registra incidencia y no se repara con precios actuales |
+| R51 | La implementación captura `decision_time` antes de esperar el lock, lo calcula en PHP o en otra conexión, o evalúa `reservation_deadline <= UTC_TIMESTAMP()` dentro del `UPDATE` | Reintroduce la semántica de inicio de sentencia o decide con un instante pre-lock; terminal prematuro o cierre innecesariamente retardado | §2.4: `decision_time` solo desde el `SELECT UTC_TIMESTAMP(6)` posterior al `SELECT ... FOR UPDATE` de la misma transacción; revisión de código y T4b; la prueba debe fallar si el valor se captura antes del lock (B42/B49) |
+| R52 | El tuple cambia mientras la transición espera el lock (cancelación, rotación de lease, cambio de `reservation_state` o de `closing_reason`) y el `UPDATE` no vuelve a comprobarlo | Se escribe `Expired` sobre un intento ya cancelado o con otro propietario | El `SELECT ... FOR UPDATE` es lectura actual y el `UPDATE` repite todas las guardas de tuple/lease; 0 filas ⇒ no hay terminal; `ExpiredGuardStaleTupleControlTest` (T4b/B42) |
 
 ---
 
@@ -2613,7 +2737,7 @@ Task008 general se actualiza en esta revisión para recoger B46, B47-B, B50-A y 
 
 ## 10.1 Confirmadas en la revisión anterior
 
-No se reabren; las precisiones de las v5, v6, v7, v8, v9, v10, v11 y v12 no cambian su significado.
+No se reabren; las precisiones de las v5 a la v14 no cambian su significado.
 
 1. **Attempt-first** y corrección de FR-16: el intento y su snapshot de coordinación se crean antes de llamar a Inventory, bajo el lock de `orders` (G1). El snapshot comercial pertenece al bloque 02 (B47-B): el pedido captura y el intento copia sin repreciar (B47-B-1, §5.5).
 2. **Identidad e idempotencia de Inventory**: `reservationRequestId`, huella canónica, IDs deterministas por línea y replay del outcome original.
@@ -2634,10 +2758,10 @@ No se reabren; las precisiones de las v5, v6, v7, v8, v9, v10, v11 y v12 no camb
 
 ### 10.2.2 Diseño consolidado y condiciones de cierre
 
-No se reabre lo ya consolidado; las precisiones de la v12 no cambian su significado. La lista incluye decisiones de diseño y condiciones que aún deben ejecutarse o implementarse; no todas están pendientes de aprobación.
+No se reabre lo ya consolidado; las precisiones de la v12, v13 y v14 no cambian su significado. La lista incluye decisiones de diseño y condiciones que aún deben ejecutarse o implementarse; no todas están pendientes de aprobación.
 
 5. **`Pending` como no-evidencia** y prohibición de cerrar por deadline.
-6. **Prueba de ausencia** con `FOR SHARE`, el `expiresAt` del snapshot como parámetro y las demostraciones T1–T4. Condición de aprobación: ejecutar T1–T4 con `READ COMMITTED`; si T1 falla, adoptar `REPEATABLE READ` + `FOR UPDATE`/`FOR SHARE`; repetir las cuatro pruebas con la estrategia definitiva; no aceptar un `NOT_FOUND` sin concurrencia como evidencia. **Estado: T1–T4 NO EJECUTADAS** (§2.2.1); la decisión no se cierra hasta registrar la evidencia.
+6. **Prueba de ausencia** con `FOR SHARE`, el `expiresAt` del snapshot como parámetro y las demostraciones T1–T4a y T4b. Condición de aprobación: ejecutar la batería T1–T4a con `READ COMMITTED`; **si T1 falla, detener la batería T1–T4a, registrar resultado/conexiones/locks, revisar el diseño y presentar una propuesta explícita de estrategia alternativa; no adoptar `REPEATABLE READ` ni cambiar `FOR SHARE`/`FOR UPDATE` sin decisión expresa; si se aprueba, repetir íntegramente la batería T1–T4a con esa configuración definitiva; no considerar acreditada la ausencia hasta que termine satisfactoriamente con la estrategia aprobada**. T4b se ejecuta de forma independiente, no depende del aislamiento de la lectura de ausencia y conserva sus propios criterios de aceptación. No se acepta un `NOT_FOUND` sin concurrencia como evidencia. **Estado: T1–T4a = sondas SQL ejecutadas (evidencia experimental del diseño, no integración de aplicación); T4b NO EJECUTADA** (§2.2.1); la decisión no se cierra hasta registrar pruebas de integración de T1–T4a y la evidencia de T4b.
 7. **`ReleasePending → None`** cuando se acredita ausencia; `Released` solo con hold previo.
 8. **`Releasing + Pending`** para cancelación con reserva desconocida; solo es válido con `closing_reason='cancelled'` (B28).
 9. **Estado `Cancelled` del intento**, matriz `closingReason` de §1.11 y clasificación terminal por `originalReleaseReason` de §5.3: nunca `Expired` por el mero paso del reloj (B19).
@@ -2665,13 +2789,13 @@ No se reabre lo ya consolidado; las precisiones de la v12 no cambian su signific
 31. **Autoridad temporal entre bases** (B38): Inventory aporta la evidencia de reserva y ausencia; Orders decide y escribe `Expired` con su propio reloj en la transacción del terminal. Un desfase se registra como `clock_skew_detected` y se reintenta, sin inventar evidencia.
 32. **Vector dorado literal** (B39): §4.5 fija entrada, bytes, SHA-256, `reservationId` y perturbaciones; §4.6.1 fija `NAMESPACE_RESERVATION_LINE_V1 = c85c4310-f81d-5050-9401-2e06125df7f9`. Las pruebas se validan contra esos valores, no solo entre contextos.
 33. **Alertas de intento no terminal** (B51): `stale` = ausencia de progreso entre muestras sucesivas; `warning` = `reservation_deadline + 5 min`; `critical` = `reservation_deadline + 15 min`. `warning`/`critical` son independientes de `updated_at` y de `stale`; ninguno terminaliza, libera ni sustituye E-A/E-B. `updated_at` solo cambia por estado/evidencia; `reservation_attempt_count` conserva su semántica de llamadas reales y no se incrementa por claim; no se añaden contadores ni tabla de muestras. La comparación es externa; el SQL es filtro de candidatos. El contrato público no cambia.
-34. **Ausencia estable y cancelación temprana** (B41): `Cancelled + None` puede escribirse antes del deadline de Orders si Inventory acreditó `ABSENT_STABLE`; la prueba de no aparición tardía exige inserción de petición primero, comprobación de deadline tras los locks y lectura bloqueante sujeta a T1/T2/T4 (**NO EJECUTADAS**). No se exige el reloj de Orders para `Cancelled`; sí para `Expired`. El caso temprano presupone desfase/failover; no es la ruta normal (B50).
-35. **Guarda atómica de `Expired`** (B42): `reservation_deadline <= UTC_TIMESTAMP()` forma parte del mismo `UPDATE` que escribe el terminal, en HTTP y worker; una comprobación previa no sustituye la guarda.
+34. **Ausencia estable y cancelación temprana** (B41): `Cancelled + None` puede escribirse antes del deadline de Orders si Inventory acreditó `ABSENT_STABLE`; la prueba de no aparición tardía exige inserción de petición primero, comprobación de deadline tras los locks y lectura bloqueante sujeta a T1/T2/T4a, acreditadas experimentalmente por sondas SQL (no integración de aplicación), y a T4b **NO EJECUTADA**. No se exige el reloj de Orders para `Cancelled`; sí para `Expired`. El caso temprano presupone desfase/failover; no es la ruta normal (B50).
+35. **Guarda atómica de `Expired`** (B42): `reservation_deadline <= :decision_time` forma parte del mismo `UPDATE` que escribe el terminal, en HTTP y worker; `decision_time` se captura después de adquirir el lock de la fila del intento y antes del `UPDATE`, en la misma transacción, que se mantiene hasta el `COMMIT`. Una comprobación previa, un valor calculado antes del lock o `UTC_TIMESTAMP()` directamente en el `UPDATE` no sustituyen la guarda. Si afecta 0 filas, no hay terminal.
 36. **Contrato `status`/`reservationState`** (B43): ejes separados; `awaiting_payment + active` es válido; `releasing + pending` solo por cancelación; no se exponen `reservation_blocker`, `originalReleaseReason` ni `closingReason`.
 37. **Cancelación con incidencia** (B44): `closingReason=cancelled` prevalece sobre `originalReleaseReason=incident`; terminal `Cancelled + Released`, auditoría conservada y métrica, nunca `Failed(incident)`.
 38. **Operativa de estancamiento** (B45): consulta, heartbeat, distinción worker/Inventory/lock/backoff, datos del operador, acciones permitidas/prohibidas, registro y verificación posterior. No se añade ningún atajo que omita E-A/E-B o las guardas.
 39. **Orden de captura de `t0`** (B48): `t0` se captura antes del `FOR SHARE`, en sentencias consecutivas de la misma conexión; capturarlo después no acredita `ABSENT_STABLE`.
-40. **Semántica de `UTC_TIMESTAMP()`** (B49): valor de inicio de sentencia, no de transacción; P comprueba en una sentencia posterior a los locks; la guarda de `Expired` es conservadora ante esperas; `SYSDATE()` prohibido; T4.
+40. **Semántica de `UTC_TIMESTAMP()`** (B49): valor de inicio de sentencia, no de transacción; P comprueba en una sentencia posterior a los locks; `Expired` usa `decision_time` leído tras el lock de la fila, en una sentencia independiente, y el `UPDATE` compara contra ese parámetro; `SYSDATE()` prohibido; T4a/T4b.
 41. **Reloj de pared y failover** (B50-A): se acepta el failover como riesgo residual operativo, sin fencing, generación de primaria, epoch ni clock ID. Supuestos de primaria única, promoción con la anterior fenced, replicación que preserva reservas, UTC/NTP con detección de anomalías, detección externa, invalidación de evidencias pendientes, relectura como mitigación y ausencia de detección automática desde Orders (§2.4). `Releasing` sin máximo garantizado; `Cancelled + None` temprano solo con desfase/failover.
 42. **`reason` en `inventory.stock_released`** (B46): aprobado; campo opcional en v1, obligatorio en eventos nuevos, valor `effectiveReleaseReason`, persistido antes de construir/publicar; ausencia histórica = desconocido; sin evento de expiración separado (§1.7).
 43. **Habilitación del checkout** (B47-B): el bloque 01 no habilita checkout real ni intentos pagables sin snapshot; el bloque 02 garantiza el snapshot completo en la creación inicial del intento copiándolo del pedido (B47-B-1); no se inventa feature flag; el punto de control es la verificación de que no existe intento utilizable sin snapshot (§5.5).
@@ -2733,8 +2857,8 @@ No se reabre lo ya consolidado; las precisiones de la v12 no cambian su signific
 | I40 | El reloj de Inventory decide creación de reserva y estabilidad de ausencia; el reloj de Orders decide `Active` y el terminal `Expired`. Ningún contexto usa el reloj del otro para su propia decisión. |
 | I41 | El vector dorado y el namespace UUIDv5 son literales de la especificación; una implementación debe reproducir exactamente los bytes, SHA-256 y `reservationId` publicados, no solo coincidir con el otro contexto. |
 | I42 | Un intento estancado no se terminaliza sin E-A/E-B ni se libera un hold no localizado; la alerta y el runbook no relajan las guardas ni amplían el contrato público de `blocker`. |
-| I43 | Tras `ABSENT_STABLE(R)` con `t_I >= expiresAt` no puede confirmarse un hold de `R`: toda creación inserta primero la petición, bloquea stock y comprueba el deadline después; la lectura bloqueante que T1/T2 deben demostrar y la comprobación tras lock que T4 debe demostrar (**NO EJECUTADAS**) impiden que una inserción en vuelo se escape. `Cancelled + None` puede escribirse antes del deadline de Orders solo con desfase/failover; `Expired + None` exige el reloj de Orders. |
-| I44 | La guarda `reservation_deadline <= UTC_TIMESTAMP()` forma parte del mismo `UPDATE` que escribe `Expired`, tanto en HTTP como en worker; una comprobación previa en `SELECT` o PHP no satisface la invariante. Si la guarda afecta 0 filas, no hay terminal. |
+| I43 | Tras `ABSENT_STABLE(R)` con `t_I >= expiresAt` no puede confirmarse un hold de `R`: toda creación inserta primero la petición, bloquea stock y comprueba el deadline después; la lectura bloqueante, acreditada experimentalmente por las sondas SQL de T1/T2, y la comprobación tras lock, acreditada experimentalmente por la sonda de T4a (ninguna es prueba de integración de aplicación; T4b **NO EJECUTADA**), impiden que una inserción en vuelo se escape. `Cancelled + None` puede escribirse antes del deadline de Orders solo con desfase/failover; `Expired + None` exige `decision_time` de Orders posterior al lock. |
+| I44 | La guarda `reservation_deadline <= :decision_time` forma parte del mismo `UPDATE` que escribe `Expired`, tanto en HTTP como en worker; `decision_time` se captura con `SELECT UTC_TIMESTAMP(6)` después de adquirir el lock de la fila del intento y antes del `UPDATE`, en la misma transacción. Una comprobación previa, un valor calculado antes del lock, `UTC_TIMESTAMP()` directamente en el `UPDATE` o una decisión en PHP no satisfacen la invariante. Si la guarda afecta 0 filas, no hay terminal. |
 | I45 | `status` (intento) y `reservationState` (reserva) son ejes separados: `awaiting_payment + active` es válido; `awaiting_payment + none/released` y terminal + `pending/active/release_pending` son inválidos; el contrato no serializa `reservation_blocker`, `originalReleaseReason` ni `closingReason`. |
 | I46 | Si `closingReason=cancelled` y `originalReleaseReason=incident`, el terminal es `Cancelled + Released`; se conservan ambos valores para auditoría y se emite la métrica, sin convertir el terminal en `Failed(incident)`. |
 | I47 | El runbook de estancamiento solo lee, consulta Inventory y reprograma `next_attempt_at`; no escribe terminales, no libera holds no localizados, no altera `closingReason`/`expiresAt`/huella y no sustituye el claim normal. Toda intervención queda registrada y verificada. |
@@ -2743,7 +2867,7 @@ No se reabre lo ya consolidado; las precisiones de la v12 no cambian su signific
 | I50 | Todo camino de creación de reservas usa el protocolo P de §1.4; una reserva sin fila de petición o una reactivación manual de líneas invalida la prueba de ausencia y es una violación de invariante. |
 | I51 | La prueba de ausencia estable presupone el supuesto operativo B50-A: reloj de Inventory no decreciente y misma primaria. Un salto hacia atrás o un failover detectado invalida la evidencia pendiente y se trata como incidencia, no como terminal; la invalidación es operativa y no automática desde Orders. |
 | I52 | `ABSENT_STABLE` captura `t0` antes del `FOR SHARE`, en sentencias consecutivas de la misma conexión; capturarlo después del `FOR SHARE` no acredita ausencia. |
-| I53 | `UTC_TIMESTAMP()` se evalúa al inicio de la sentencia, no al inicio de la transacción; P comprueba después de los locks en una sentencia separada y la guarda de `Expired` es conservadora ante esperas de lock. `SYSDATE()` no se usa para deadlines. |
+| I53 | `UTC_TIMESTAMP()` se evalúa al inicio de la sentencia, no al inicio de la transacción; P comprueba después de los locks en una sentencia separada; `Expired` lee `decision_time` después de adquirir el lock de la fila y lo aplica en el `UPDATE`, de modo que la sentencia que espera no decide el deadline. `SYSDATE()` no se usa para deadlines. |
 | I54 | La evidencia de ausencia presupone la misma primaria y un reloj no decreciente; un salto hacia atrás o un failover detectado se trata como incidencia, no como terminal, y `Releasing` no tiene un máximo garantizado. B50-A acepta este riesgo residual; no hay fencing en el contrato ni detección automática. |
 | I55 | `stale`, `warning` y `critical` son señales distintas: `stale` exige falta de progreso entre muestras sucesivas; `warning`/`critical` se anclan a `reservation_deadline + 5/15 min` y son independientes de `updated_at` y de `stale`. Ninguna terminaliza, libera un hold ni sustituye E-A/E-B. |
 | I56 | `updated_at` solo cambia por estado, evidencia, bloqueo, `closing_reason` o resultado de una llamada real a Inventory; no cambia por claim, lease, backoff ni reprogramación. `reservation_attempt_count` conserva su semántica de llamadas reales y no se incrementa por claim; no se añaden contadores nuevos. |
@@ -2752,6 +2876,8 @@ No se reabre lo ya consolidado; las precisiones de la v12 no cambian su signific
 | I59 | `reservation_deadline` (Orders) y `expires_at` (Inventory) son deadlines de contextos distintos; su igualdad es un invariante de creación, pero la monitorización no la asume. Las alertas temporales usan `reservation_deadline`; un `NULL` en un intento no terminal es una anomalía de integridad y no se sustituye por `created_at`. |
 | I60 | Orders es el único contexto que lee `product_prices`; la captura comercial ocurre solo en la creación del pedido y en cada reemplazo explícito de líneas, y produce una revisión completa con nuevo `lineRevision`. Ningún camino de checkout ni de pago escribe un snapshot comercial desde precios actuales (B47-B-1). |
 | I61 | Un pedido sin snapshot comercial completo no es checkoutable y se rechaza antes de llamar a Inventory; no se rellena con precios actuales. Su recuperación —reemplazo explícito de líneas o pedido nuevo— queda pendiente de política en el bloque 02 (R49). |
+| I62 | La transición a `Expired` adquiere el lock exclusivo de la fila del intento antes de leer `decision_time` y lo mantiene hasta el `COMMIT`; la lectura del reloj, el `UPDATE` condicional y el commit pertenecen a la misma transacción y a la misma primaria de Orders. Ningún otro proceso puede cambiar el tuple entre la lectura y la escritura. |
+| I63 | Si al adquirir el lock el intento ya no cumple `status`, `reservation_state`, `closing_reason` o `lease_token`, o si `decision_time < reservation_deadline`, el `UPDATE` afecta 0 filas y no se escribe `Expired`; el estado autoritativo se relee y no se repite la escritura con el mismo token. |
 
 ### Matriz de trazabilidad invariante → regla → prueba
 
@@ -2770,7 +2896,7 @@ La regla remite a la sección normativa; la prueba, al nombre de §6. Cuando la 
 | I9 | §1.3 | `ReplayNeverPromotesClosedHoldTest`, `NoActiveAfterDeadlineTest` |
 | I10 | §1.3 | `ReleaseNotFoundStableTest`, `AlreadyReleasedBeforeDeadlineTest` |
 | I11 | §1.9 | `HttpVsWorkerLeaseTest`, `RecoveryLeaseTest` |
-| I12 | §2.2 | `AbsenceProofUncommittedInsertTest` (T1, **NO EJECUTADA**), `AbsenceBeforeDeadlineIsNotStableTest` |
+| I12 | §2.2 | `AbsenceProofUncommittedInsertTest` (T1, sonda SQL ejecutada; no integración), `AbsenceBeforeDeadlineIsNotStableTest` |
 | I13 | §1.7 | `ExpirySingleLockStrategyTest` |
 | I14 | §5.5 | `OrderCapturesCommercialSnapshotTest`, `AttemptCopiesOrderSnapshotTest` (bloque 02) |
 | I15 | §1.7 | `ClosePredicateByReasonTest` |
@@ -2801,17 +2927,17 @@ La regla remite a la sección normativa; la prueba, al nombre de §6. Cuando la 
 | I40 | §2.4 | `ClockSkewTerminalAuthorityTest`, `ExpiredGuardUsesOrdersClockTest` |
 | I41 | §4.5, §4.6.1 | `FingerprintGoldenVectorTest`, `ReservationIdGoldenVectorTest` |
 | I42 | §1.13 | `ManualRecoveryRequiresEvidenceTest`, `DeadlineCriticalRunbookTest` |
-| I43 | §1.4, §1.11 | `NoLateHoldAfterStableAbsenceTest`, `CancelledNoneBeforeOrdersDeadlineTest`, `StableAbsenceWaitsForInflightInsertTest`, `AbsenceClockCapturedBeforeReadTest`, `DeadlineCheckLockWaitCrossesDeadlineTest` (T4a, **NO EJECUTADA**) |
-| I44 | §2.4 | `ExpiredGuardSameStatementTest` |
+| I43 | §1.4, §1.11 | `NoLateHoldAfterStableAbsenceTest`, `CancelledNoneBeforeOrdersDeadlineTest`, `StableAbsenceWaitsForInflightInsertTest`, `AbsenceClockCapturedBeforeReadTest`, `DeadlineCheckLockWaitCrossesDeadlineTest` (T4a, sonda SQL ejecutada; no integración) |
+| I44 | §2.4 | `ExpiredGuardSameStatementTest`, `ExpiredGuardStaleTupleControlTest`, `ExpiredGuardNoPrematureTerminalTest` |
 | I45 | §4.7 | `StatusReservationStateContractTest` |
 | I46 | §5.3 | `CancelledWithIncidentReleaseReasonTest` |
 | I47 | §1.13 | `RecoveryWorkerHeartbeatTest`, `StaleCandidateQueryDistinguishesBackoffTest`, `ManualInterventionAuditTest` |
 | I48 | §1.7 | `ReleaseEventReasonContractTest`, `HistoricalReleaseEventWithoutReasonTest` |
 | I49 | §5.5 | `AttemptCopiesOrderSnapshotTest`, `AttemptSnapshotValidationAbortsBeforeInventoryTest`, `PriceChangeDoesNotAffectAttemptSnapshotTest` |
-| I50 | §1.4 | `AbsenceProofUncommittedInsertTest` (T1, **NO EJECUTADA**), `RequestRowInsertedBeforeStockLocksTest` |
+| I50 | §1.4 | `AbsenceProofUncommittedInsertTest` (T1, sonda SQL ejecutada; no integración), `RequestRowInsertedBeforeStockLocksTest` |
 | I51 | §1.4, §2.4 | Drill operativo `ClockStepBackInvalidatesAbsenceTest`, drill `FailoverInvalidatesAbsenceEvidenceTest` (no son pruebas técnicas) |
 | I52 | §1.4, §2.2 | `AbsenceClockCapturedBeforeReadTest`, `StableAbsenceWaitsForInflightInsertTest` |
-| I53 | §2.3, §2.4 | `DeadlineCheckLockWaitCrossesDeadlineTest` (T4a, **NO EJECUTADA**), `ExpiredGuardLockWaitCrossesDeadlineTest` (T4b, **NO EJECUTADA**), `ExpiredGuardSameStatementTest` |
+| I53 | §2.3, §2.4 | `DeadlineCheckLockWaitCrossesDeadlineTest` (T4a, sonda SQL ejecutada; no integración), `ExpiredGuardLockWaitCrossesDeadlineTest` (T4b, **NO EJECUTADA**), `ExpiredGuardSameStatementTest`, `ExpiredGuardNoPrematureTerminalTest` |
 | I54 | §2.4, §1.13 | Drill operativo `ClockStepBackInvalidatesAbsenceTest`, drill `FailoverInvalidatesAbsenceEvidenceTest` (no son pruebas técnicas) |
 | I55 | §1.13 | `DeadlineWarningTest`, `DeadlineCriticalRunbookTest`, `DeadlineWarningIgnoresUpdatedAtTest`, `StaleRequiresSuccessiveSamplesTest`, `StaleIndependentFromDeadlineTest` |
 | I56 | §1.13 | `UpdatedAtNotTouchedByClaimTest`, `AttemptCountNotIncrementedByClaimTest`, `StaleResetsOnProgressTest` |
@@ -2820,16 +2946,18 @@ La regla remite a la sección normativa; la prueba, al nombre de §6. Cuando la 
 | I59 | §1.13 | `NullReservationDeadlineIntegrityTest`, `DeadlineWarningTest`, `StaleIndependentFromDeadlineTest` |
 | I60 | §5.5 | `OrderCapturesCommercialSnapshotTest`, `AttemptCopiesOrderSnapshotTest`, `LineReplacementRefreshesOrderSnapshotTest`, `StalePriceAcrossAttemptsAcceptedTest` |
 | I61 | §5.5 | `MissingCommercialSnapshotBlocksCheckoutTest`, `AttemptSnapshotValidationAbortsBeforeInventoryTest` |
+| I62 | §2.4 | `ExpiredGuardLockWaitCrossesDeadlineTest` (T4b, **NO EJECUTADA**), `ExpiredGuardSameStatementTest` |
+| I63 | §1.9, §2.4 | `ExpiredGuardStaleTupleControlTest`, `ExpiredGuardNoPrematureTerminalTest`, `ReleasePendingGuardTupleTest` |
 
 ### Matriz de trazabilidad requisito → diseño → contrato/invariante → prueba → aceptación
 
-Las pruebas T1–T4 y los drills no se consideran evidencia ejecutada: T1–T4 están **NO EJECUTADAS** y los drills son operativos. Las aceptaciones marcadas «nueva» corresponden a Task008 §11 y todavía requieren aprobación; las existentes se citan por su identificador.
+Las pruebas T1–T4 y los drills no se consideran evidencia de aprobación: T1–T4a son sondas SQL ejecutadas (evidencia experimental del diseño, no integración de aplicación), T4b está **NO EJECUTADA** y los drills son operativos. Las aceptaciones marcadas «nueva» corresponden a Task008 §11 y todavía requieren aprobación; las existentes se citan por su identificador.
 
 | Requisito / decisión | Diseño | Contrato o invariante | Prueba | Aceptación |
 |---|---|---|---|---|
 | FR-16, AC-32: un solo intento activo, attempt-first | §1.2, §5.6 | `CheckoutAttempt`, unicidad de intento no terminal, I1–I3 | `CheckoutStartConcurrencyTest`, `ActiveAttemptConstraintTest`, `CheckoutStartHappyPathTest`, `EligibilityBlocksPendingTest` | AC-32 |
 | FR-16, AC-33: identidad y replay de la petición de reserva | §1.8, §4.1, §4.5 | `reserveStockBatch`, huella canónica, UUIDv5, I7/I33 | `ReservationRequestReplayTest`, `ReservationFingerprintConflictTest`, `FingerprintGoldenVectorTest`, `ReservationIdGoldenVectorTest` | AC-33 |
-| FR-16, FR-20, AC-35: deadline absoluto y expiración atómica | §1.7, §2.1–§2.4 | `reservation_deadline`, guarda de `Expired`, I4/I5/I39/I44 | T1–T4 (**NO EJECUTADAS**), `DeadlineBoundaryTest`, `ExpiredGuardSameStatementTest`, `ReservationExpiryVsReservationConcurrencyTest` | AC-35 |
+| FR-16, FR-20, AC-35: deadline absoluto y expiración atómica | §1.7, §2.1–§2.4 | `reservation_deadline`, guarda de `Expired` con `decision_time`, I4/I5/I39/I44/I62/I63 | T1–T4a (sondas SQL ejecutadas; no integración), T4b (**NO EJECUTADA**), `DeadlineBoundaryTest`, `ExpiredGuardSameStatementTest`, `ExpiredGuardLockWaitCrossesDeadlineTest`, `ExpiredGuardStaleTupleControlTest`, `ReservationExpiryVsReservationConcurrencyTest` | AC-35 |
 | FR-16, B41/B50: ausencia estable y no aparición tardía | §1.4, §1.11, §2.4 | `ABSENT_STABLE`, `absence`, `Cancelled + None`, I8/I10/I43/I52/I54 | `NoLateHoldAfterStableAbsenceTest`, `StableAbsenceWaitsForInflightInsertTest`, `AbsenceClockCapturedBeforeReadTest`; drills B50 | AC-35 (caso negativo) y nueva «ausencia estable» |
 | FR-17, AC-32, AC-40, B47-B/B47-B-1: snapshot comercial inmutable | §5.5 | captura en pedido, copia del intento, `lineRevision`, prohibición de backfill, I14/I49/I57/I60/I61 | `OrderCapturesCommercialSnapshotTest`, `AttemptCopiesOrderSnapshotTest`, `AttemptSnapshotValidationAbortsBeforeInventoryTest`, `PriceChangeDoesNotAffectAttemptSnapshotTest`, `LineReplacementRefreshesOrderSnapshotTest`, `StalePriceAcrossAttemptsAcceptedTest` (bloque 02) | AC-32, AC-40 y nueva «checkout deshabilitado hasta el snapshot» |
 | FR-16, AC-39: reemplazo de líneas frente a checkout | §1.2 (G1) | lock de `orders`, snapshot coherente, I2 | `CheckoutStartVsLineReplacementTest` | AC-39 (contrato propuesto) |
@@ -2840,4 +2968,4 @@ Las pruebas T1–T4 y los drills no se consideran evidencia ejecutada: T1–T4 e
 
 ---
 
-**Fin de la propuesta v13.** No se ha modificado código, esquema, dependencias ni datos; no se han ejecutado pruebas ni operaciones de base de datos; no se ha aprobado el diseño completo ni se ha cerrado Task008; no se ha creado un plan de implementación ni se ha avanzado al bloque 02. B47-B-1 queda resuelta documentalmente, pero su implementación y las T1–T4 siguen pendientes.
+**Fin de la propuesta v14 (revisión correctiva documental).** En **esta revisión** no se ha modificado código, esquema, dependencias ni datos, y no se han ejecutado pruebas ni operaciones de base de datos. Las sondas SQL de T1–T4a se ejecutaron en una fase anterior y constan como evidencia experimental del diseño, no como pruebas de integración; T4b sigue **NO EJECUTADA**. No se ha aprobado el diseño completo ni se ha cerrado Task008; no se ha creado un plan de implementación ni se ha avanzado al bloque 02. B42/B49 se mantienen sin cambios sustanciales con el protocolo post-lock. La documentación queda pendiente de revisión.

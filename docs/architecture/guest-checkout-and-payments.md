@@ -114,6 +114,8 @@ Flow:
 
 Before any expiry-driven release is executed, the closer re-reads the authoritative Payments state. The residual race (capture verified between that check and the Inventory release) is resolved financially: the payment is refunded in full and the buyer notified; the order is never confirmed on a released reservation.
 
+**Orders-side `Expired` decision (B42/B49).** When Orders writes the terminal `Expired`, it first locks the attempt row, reads its own database clock **after** the lock in a separate statement (`decision_time`), and keeps `reservation_deadline <= decision_time` inside the conditional update together with the status/lease guards. The lock is held until commit, so the tuple cannot change between the clock read and the write, and the deadline check is never evaluated at the start of a statement that waited for the lock.
+
 ## 5. Confirmation rule and procedure
 
 An order transitions `Pending -> Confirmed` only inside Orders when the payment is verified captured, the attempt is in `Captured`, and the reservation is confirmed valid by Inventory.

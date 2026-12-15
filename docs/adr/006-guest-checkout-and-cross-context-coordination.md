@@ -68,6 +68,8 @@ Three independent deadlines must not be conflated:
 
 If the order expires while its payment is still unknown, the order becomes `Cancelled` but the financial case remains open for reconciliation; a later-confirmed capture triggers a full refund and buyer notification. Expiry of the order never closes the financial record by itself.
 
+Writing the terminal `Expired` is serialized by locking the attempt row; the Orders clock is read after the lock (`decision_time`) and `reservation_deadline <= decision_time` remains part of the conditional write together with the status/lease guards. This keeps the deadline decision in the Orders transaction without evaluating it at the start of a statement that waited for the lock (B42/B49).
+
 ### 5. Payments, Stripe and unknown outcomes
 
 - Stripe is the initial provider, **test mode only**, through an application port in Payments with the Stripe SDK confined to Payments Infrastructure. Orders must not depend on Stripe types, identifiers or errors beyond Payments' public contracts.
